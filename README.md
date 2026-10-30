@@ -1,5 +1,6 @@
 PicoChess
 =========
+NOTE: 2026-10-30 - Switching to v4 fork so archived this one to free up picochess name.
 
 Stand alone chess computer based on [Raspberry Pi](http://www.raspberrypi.org/). Supports DGT electronic clocks and many electronic chess boards.
 
