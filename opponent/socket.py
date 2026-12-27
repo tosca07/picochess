@@ -55,6 +55,8 @@ class OpponentSocket(WebSocketHandler):
             self.send("registered", {"id": self.name})
         elif command == "menu":
             session.update_menu(self.name, data)
+            if session.handler and session.active and not session.busy:
+                session.handler.clock_menu.stack.clear()
         elif command == "status":
             require(data["status"] in ("ready", "connecting", "offline"))
             session.catalog[self.name]["status"] = data["status"]
@@ -81,6 +83,8 @@ class OpponentSocket(WebSocketHandler):
     async def disconnect(self):
         async with self.session.lock:
             if self.session.clients.get(self.name) is self:
+                if self.session.handler and self.session.active and not self.session.busy:
+                    self.session.handler.clock_menu.stack.clear()
                 del self.session.clients[self.name]
                 del self.session.catalog[self.name]
                 if self.session.selected == self.name and self.session.busy:

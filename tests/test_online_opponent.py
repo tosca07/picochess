@@ -33,6 +33,29 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         await session.action("search", {})
         await session.receive("test", "game_state", snapshot(session, []))
 
+    async def test_clock_navigation_and_cancellation(self):
+        from opponent.menu import ClockMenu
+        s = self.session
+        end = dict(snapshot(s, [], 2), status="finished", result="*")
+        end["clock"]["running"] = None
+        await s.receive("test", "game_state", end)
+        handler = Mock(session=s, text=AsyncMock(), control=s.action)
+        menu = ClockMenu(handler)
+        s.update_menu("test", dict(menu=[dict(id="rated", label="Rated", items=[
+            dict(id="slow", label="15+10")])]))
+        for _ in range(5):
+            await menu.button(4)
+        self.assertEqual(s.saved["selection"], "slow")
+        self.assertFalse(s.busy)
+        for key in (4, 3, 4):
+            await menu.button(key)
+        self.assertEqual(s.phase, "searching")
+        for key in (4, 4):
+            await menu.button(key)
+        self.assertTrue(s.busy)
+        await s.receive("test", "cancelled", dict(request=s.saved["request"]))
+        self.assertEqual(s.phase, "ready")
+
     async def test_confirmation(self):
         s = self.session
         await s.action("move", dict(uci="e2e4"))
@@ -58,7 +81,9 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid(self):
         s = self.session
-        for changes in [dict(moves=["0000"]), dict(moves=["e7e6"]), dict(game_id="two"), dict(request="expired")]:
+        for changes in [dict(game_id="two"), dict(request="expired")]:
+            self.assertIsNone(await s.receive("test", "game_state", dict(snapshot(s, [], 2), **changes)))
+        for changes in [dict(moves=["0000"]), dict(moves=["e7e6"])]:
             with self.assertRaises(ValueError):
                 await s.receive("test", "game_state", dict(snapshot(s, [], 2), **changes))
         self.assertEqual(s.saved["revision"], 1)
@@ -82,7 +107,7 @@ class TestSocket(AsyncHTTPTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.session = Session(["test"], directory.name)
-        self.session.handler = AsyncMock()
+        self.session.handler = Mock(update=AsyncMock())
         return Application([(r"/api/v1/opponent", OpponentSocket, dict(session=self.session))])
 
     @gen_test

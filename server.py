@@ -1224,7 +1224,7 @@ class OpponentControls(ServerRequestHandler):
             board=session.board.board_fen() if data else None, turn=chess.COLOR_NAMES[session.board.turn],
             clock=session.clock() if data else None,
             game={key: data.get(key) for key in ("game_id", "revision", "white", "black", "moves",
-                                                "user_color", "result", "draw_offer")},
+                                                 "user_color", "result", "draw_offer")},
         ))
 
     async def post(self):

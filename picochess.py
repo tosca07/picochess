@@ -48,7 +48,7 @@ from picotalker import PicoTalkerDisplay
 from dispatcher import Dispatcher
 
 from dgt.api import Message
-from dgt.util import PicoComment, PicoCoach
+from dgt.util import Mode, PicoComment, PicoCoach
 from dgt.hw import DgtHw
 from dgt.pi import DgtPi
 from dgt.display import DgtDisplay
@@ -401,18 +401,22 @@ async def main() -> None:
     opponents = None
     if getattr(args, "external_opponents", "") and args.event_api and args.web_server_port:
         from opponent.session import Session
-        from dgt.util import Mode as InteractionMode
 
         ids = [name.strip() for name in args.external_opponents.split(",") if name.strip()]
         opponents = await asyncio.to_thread(Session, ids, ".opponents")
         shared["opponents"] = opponents
-        shared["external_changed"] = lambda: EventHandler.write_to_clients(
-            {"event": "ExternalMode", "active": opponents.active}
-        )
+
+        def external_changed():
+            mode = Mode.EXTERNAL if opponents.active else Mode.NORMAL
+            shared.setdefault("system_info", {})["interaction_mode"] = mode.name.lower()
+            shared.setdefault("game_info", {})["interaction_mode"] = mode
+            EventHandler.write_to_clients({"event": "ExternalMode", "active": opponents.active})
+
+        shared["external_changed"] = external_changed
         state.dgtmenu.opponents = opponents
         if opponents.active:
-            state.interaction_mode = InteractionMode.EXTERNAL
-            state.dgtmenu.set_mode(InteractionMode.EXTERNAL)
+            state.interaction_mode = Mode.EXTERNAL
+            state.dgtmenu.set_mode(Mode.EXTERNAL)
 
     # Launch web server
     if args.web_server_port:

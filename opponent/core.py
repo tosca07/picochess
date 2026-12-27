@@ -7,7 +7,7 @@ from board_position import board_fen_after_move
 from dgt.api import Dgt, Event, Message
 from dgt.util import ClockSide, EBoard, Mode, TimeMode
 from timecontrol import TimeControl
-from utilities import DispatchDgt
+from utilities import DispatchDgt, DisplayMsg
 from .menu import ClockMenu
 from .session import require
 
@@ -47,7 +47,6 @@ class ExternalOpponent:
         self.previous_clock = self.display.time_control
         s.active = True
         self.main.shared["event_api"].suspend()
-        self.main.shared["external_changed"]()
         self.main._invalidate_engine_search_results()
         state.user_move_revision += 1
         self.main.cancel_brain_hint_timer(resume_paused_clock=False)
@@ -64,6 +63,8 @@ class ExternalOpponent:
                 await self.leave()
             raise ValueError("Engine still busy")
         state.best_sent_depth.reset()
+        await DisplayMsg.show(Message.WEB_ANALYSIS(analysis=None))
+        self.main.shared["external_changed"]()
         self.display._reset_moves_and_score()
         await self.display.force_leds_off()
         await self.text("Recover" if s.syncing else "External")
@@ -86,6 +87,7 @@ class ExternalOpponent:
         s.correct = False
         s.active = False
         self.main.shared["event_api"].suspended = False
+        self.main.shared["external_changed"]()
         await self.state.picotutor.set_analysis_enabled(True)
         await self.text("Normal")
 
@@ -102,7 +104,7 @@ class ExternalOpponent:
                             and data["revision"] == self.session.saved["revision"])
                 await self.session.action(command, data)
                 if command == "move":
-                    await self.provisional()
+                    await self.set_clock(self.session.clock())
                 elif command == "search":
                     await self.text("Searching")
                 else:
@@ -142,12 +144,9 @@ class ExternalOpponent:
             for move in s.board.legal_moves:
                 if board_fen_after_move(s.board, move) == fen:
                     await s.action("move", dict(uci=move.uci()))
-                    await self.provisional()
+                    await self.set_clock(s.clock())
                     return
         await self.text("Set pieces")
-
-    async def provisional(self):
-        await self.set_clock(self.session.clock())
 
     async def set_clock(self, clock):
         times = {color: clock[chess.COLOR_NAMES[color] + "_ms"] / 1000 for color in chess.COLORS}
@@ -175,6 +174,8 @@ class ExternalOpponent:
             return
         if data.get("draw_offer") and data["draw_offer"] != data["user_color"]:
             await self.text("Draw?")
+        if change == "recovered":
+            await self.restore_display()
         if s.pending or change == "clock":
             return
         s.correct = self.physical and self.menu.get_dgt_fen() != s.board.board_fen()

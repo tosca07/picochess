@@ -73,7 +73,10 @@ def validate_snapshot(data):
     moves = data["moves"]
     require(isinstance(moves, list) and len(moves) <= 1024)
     for uci in moves:
-        require(isinstance(uci, str) and board.push_uci(uci))
+        require(isinstance(uci, str))
+        move = board.parse_uci(uci)
+        require(move)
+        board.push(move)
     require(clock["running"] is None if finished else clock["running"] in (None, chess.COLOR_NAMES[board.turn]))
     return board
 
@@ -143,7 +146,9 @@ class Session:
             return "playing" if self.playing else "searching"
         if self.snapshot:
             return "finished"
-        return "ready" if self.selected in self.clients else "disconnected"
+        if not self.selected:
+            return "select opponent"
+        return self.catalog.get(self.selected, {}).get("status", "disconnected")
 
     async def persist(self, **changes):
         saved = dict(self.saved, **changes)
@@ -200,7 +205,8 @@ class Session:
         require(self.active)
         if command == "select":
             name, key = data["id"], data["selection"]
-            require(not self.busy and name in self.clients and key in self.catalog[name]["leaves"])
+            require(not self.busy and name in self.clients and self.catalog[name]["status"] == "ready"
+                    and key in self.catalog[name]["leaves"])
             await self.persist(connector=name, selection=key)
             self.send("select", selection=key)
         elif command == "search":
@@ -209,6 +215,7 @@ class Session:
             require(not self.busy and item and item["status"] == "ready" and key in item["leaves"])
             await self.persist(request=secrets.token_hex(16), game_id=None, revision=-1)
             self.snapshot = self.pending = None
+            self.correct = False
             self.send("search", selection=key)
         elif command == "sync":
             require(self.busy)
@@ -234,7 +241,9 @@ class Session:
                 self.send(command, revision=self.snapshot["revision"])
 
     async def receive(self, name, command, data):
-        require(self.busy and name == self.selected and data["request"] == self.saved["request"])
+        require(name == self.selected)
+        if not self.busy or data["request"] != self.saved["request"]:
+            return None
         if command == "cancelled":
             require(not self.saved.get("game_id"))
             await self.persist(request=None)
@@ -242,7 +251,8 @@ class Session:
             return "cancelled"
         require(command == "game_state")
         game_id = self.saved.get("game_id")
-        require(not game_id or game_id == data["game_id"])
+        if game_id and game_id != data["game_id"]:
+            return None
         revision = number(data["revision"])
         if revision < self.saved["revision"] or (revision == self.saved["revision"] and not self.syncing):
             return None
