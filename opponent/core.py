@@ -2,7 +2,6 @@
 
 
 import chess
-import chess.pgn
 
 from board_position import board_fen_after_move
 from dgt.api import Dgt, Event, Message
@@ -10,7 +9,7 @@ from dgt.util import ClockSide, EBoard, Mode, TimeMode
 from timecontrol import TimeControl
 from utilities import DispatchDgt
 from .menu import ClockMenu
-from .session import private_write, require
+from .session import require
 
 DEVICES = {"ser", "i2c", "web"}
 
@@ -31,7 +30,9 @@ class ExternalOpponent:
         await DispatchDgt.fire(self.state.dgttranslate.text("B%02d_default" % duration, value))
 
     async def restore_display(self):
-        if self.session.correct:
+        if self.session.syncing:
+            await self.text("Offline", 0)
+        elif self.session.correct:
             await self.text("Set pieces")
         else:
             await DispatchDgt.fire(Dgt.DISPLAY_TIME(force=True, wait=False, devs=DEVICES))
@@ -82,6 +83,7 @@ class ExternalOpponent:
         self.state.interaction_mode = Mode.NORMAL
         self.menu.set_dgt_fen("")
         s.snapshot = None
+        s.correct = False
         s.active = False
         self.main.shared["event_api"].suspended = False
         await self.state.picotutor.set_analysis_enabled(True)
@@ -145,9 +147,7 @@ class ExternalOpponent:
         await self.text("Set pieces")
 
     async def provisional(self):
-        clock = self.session.clock()
-        clock["running"] = chess.COLOR_NAMES[not self.session.board.turn]
-        await self.set_clock(clock)
+        await self.set_clock(self.session.clock())
 
     async def set_clock(self, clock):
         times = {color: clock[chess.COLOR_NAMES[color] + "_ms"] / 1000 for color in chess.COLORS}
@@ -164,19 +164,22 @@ class ExternalOpponent:
         if change != "clock":
             self.clock_menu.stack.clear()
         if change in ("disconnected", "cancelled"):
-            await self.text("Offline" if s.syncing else "Cancelled")
+            await self.text("Offline" if s.syncing else "Cancelled", 0 if s.syncing else 20)
             return
         data = s.snapshot
         await self.set_clock(s.clock())
         if change == "finished":
+            s.correct = False
             await self.display.force_leds_off()
             await self.text(data["result"])
             return
         if data.get("draw_offer") and data["draw_offer"] != data["user_color"]:
             await self.text("Draw?")
-        if s.pending:
+        if s.pending or change == "clock":
             return
         s.correct = self.physical and self.menu.get_dgt_fen() != s.board.board_fen()
+        if change == "rejected" and not s.correct:
+            await self.text("Rejected")
         if change == "position" and s.board.move_stack and data["user_color"] == chess.COLOR_NAMES[s.board.turn]:
             before = s.board.copy()
             move = before.pop()
@@ -190,12 +193,3 @@ class ExternalOpponent:
             await self.text("Set pieces")
         elif change == "position" and not s.board.move_stack:
             await self.text(data["user_color"].title())
-
-
-def record_game(directory, board, data):
-    game = chess.pgn.Game.from_board(board)
-    game.headers.update(White=data["white"], Black=data["black"], Result=data["result"],
-                        Event="Online game", Site=data["game_id"])
-    control = data["time_control"]
-    game.headers["TimeControl"] = "%d+%d" % (control["initial_ms"] // 1000, control["increment_ms"] // 1000)
-    private_write(directory / (data["request"] + ".pgn"), str(game) + "\n")

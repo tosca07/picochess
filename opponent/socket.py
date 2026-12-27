@@ -60,6 +60,8 @@ class OpponentSocket(WebSocketHandler):
             session.catalog[self.name]["status"] = data["status"]
             if session.busy and session.selected == self.name and data["status"] != "ready":
                 session.syncing = True
+                if session.handler:
+                    await session.handler.update("disconnected")
         else:
             require(session.handler is not None)
             change = await session.receive(self.name, command, data)

@@ -9,6 +9,7 @@ import secrets
 import time
 
 import chess
+import chess.pgn
 
 
 def require(condition):
@@ -86,13 +87,23 @@ def private_write(path, text):
     os.replace(temporary, path)
 
 
+def record_game(directory, board, data):
+    game = chess.pgn.Game.from_board(board)
+    game.headers.update(White=data["white"], Black=data["black"], Result=data["result"],
+                        Event="Online game", Site=data["game_id"])
+    control = data["time_control"]
+    game.headers["TimeControl"] = "%d+%d" % (control["initial_ms"] // 1000, control["increment_ms"] // 1000)
+    private_write(directory / (data["request"] + ".pgn"), str(game) + "\n")
+
+
 class Session:
     def __init__(self, names, directory):
         self.directory = Path(directory)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.tokens = {}
         for name in names:
-            path = self.directory / (identifier(name) + ".token")
+            require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", name))
+            path = self.directory / (name + ".token")
             if not path.exists():
                 private_write(path, secrets.token_urlsafe(32))
             self.tokens[name] = path.read_text().strip()
@@ -105,6 +116,7 @@ class Session:
         self.snapshot = None
         self.board = chess.Board()
         self.pending = None
+        self.submitted_at = None
         self.active = bool(self.saved.get("request"))
         self.syncing = self.active
         self.started = time.monotonic()
@@ -160,17 +172,28 @@ class Session:
                                   status=self.catalog.get(name, {}).get("status", "ready"))
 
     def choices(self):
-        return [dict(id=name, name=item.get("name", name), menu=item.get("menu", []),
-                     status=item.get("status", "offline"))
-                for name in self.tokens for item in [self.catalog.get(name, {})]]
+        result = []
+        for name in self.tokens:
+            item = self.catalog.get(name, {})
+            result.append(dict(id=name, name=item.get("name", name), menu=item.get("menu", []),
+                               status=item.get("status", "offline")))
+        return result
 
     def clock(self):
         clock = self.snapshot["clock"].copy()
         running = clock["running"]
-        if running:
+        now = time.monotonic()
+        if self.pending and not self.syncing:
+            switch = max(self.started, self.submitted_at)
+            if running:
+                key = running + "_ms"
+                clock[key] = max(0, clock[key] - int((switch - self.started) * 1000))
+            clock["running"] = chess.COLOR_NAMES[not self.board.turn]
+            key = clock["running"] + "_ms"
+            clock[key] = max(0, clock[key] - int((now - switch) * 1000))
+        elif running:
             key = running + "_ms"
-            elapsed = int((time.monotonic() - self.started) * 1000)
-            clock[key] = max(0, clock[key] - elapsed)
+            clock[key] = max(0, clock[key] - int((now - self.started) * 1000))
         return clock
 
     async def action(self, command, data):
@@ -202,6 +225,7 @@ class Session:
                 require(move)
                 self.send("move", uci=move.uci(), revision=self.snapshot["revision"])
                 self.pending = move
+                self.submitted_at = time.monotonic()
             else:
                 require(command in ("resign", "draw_offer", "draw_accept", "draw_decline"))
                 offer = self.snapshot.get("draw_offer")
@@ -222,6 +246,7 @@ class Session:
         revision = number(data["revision"])
         if revision < self.saved["revision"] or (revision == self.saved["revision"] and not self.syncing):
             return None
+        received_at = time.monotonic()
         board = await asyncio.to_thread(validate_snapshot, data)
         previous = self.snapshot
         if previous:
@@ -230,17 +255,22 @@ class Session:
             require(data["moves"][:len(previous["moves"])] == previous["moves"])
         finished = data["status"] == "finished"
         if finished:
-            from .core import record_game
             await asyncio.to_thread(record_game, self.directory, board, data)
         await self.persist(game_id=data["game_id"], revision=revision,
                            request=None if finished else data["request"])
         changed = not previous or data["moves"] != previous["moves"]
-        if changed or self.syncing or finished or data.get("rejected") is True:
+        rejected = data.get("rejected") is True
+        recovering = self.syncing
+        if changed or recovering or finished or rejected:
             self.pending = None
         self.snapshot = data
         self.board = board
-        self.started = time.monotonic()
+        self.started = received_at
         self.syncing = False
         if finished:
             return "finished"
-        return "position" if changed else "clock"
+        if changed:
+            return "position"
+        if rejected:
+            return "rejected"
+        return "recovered" if recovering else "clock"

@@ -5236,7 +5236,10 @@ class MainLoop:
         # as we wait 5 secs before exiting we only want to prevent timer actions
         if self.engine is not None:
             await self.stop_search(timeout=ENGINE_SHUTDOWN_IDLE_TIMEOUT)
-        await self.state.stop_clock()
+        if self.state.interaction_mode == Mode.EXTERNAL:
+            await DisplayMsg.show(Message.CLOCK_STOP(devs={"ser", "i2c", "web"}))
+        else:
+            await self.state.stop_clock()
         if self.engine is not None:
             await self.engine.quit()
         if self.state.picotutor:

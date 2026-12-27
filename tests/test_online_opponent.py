@@ -101,7 +101,52 @@ class TestSocket(AsyncHTTPTestCase):
                 accepted = socket
             else:
                 self.assertIsNone(reply)
+                socket.close()
         accepted.close()
+
+    @gen_test
+    async def test_simulator_both_colours_and_reconnect(self):
+        import asyncio
+        from examples.event_api.opponent import Simulator
+
+        session = self.session
+        session.active = True
+        session.tokens["simulator"] = "x" * 40
+        peer = Simulator(session.tokens["simulator"], reject_first=True)
+        url = self.get_url("/api/v1/opponent").replace("http:", "ws:")
+        task = asyncio.create_task(peer.run(url))
+
+        async def until(predicate):
+            async with asyncio.timeout(4):
+                while not predicate():
+                    await asyncio.sleep(.01)
+
+        try:
+            await until(lambda: "simulator" in session.clients)
+            for color in ("white", "black"):
+                async with session.lock:
+                    await session.action("select", dict(id="simulator", selection=color))
+                    await session.action("search", {})
+                await until(lambda: session.playing)
+                self.assertEqual(session.board.ply(), int(color == "black"))
+                if color == "white":
+                    await session.action("move", dict(uci="e2e4"))
+                    self.assertEqual(session.clock()["running"], "black")
+                    await until(lambda: session.pending is None)
+                    self.assertEqual(session.board.ply(), 0)
+                    await session.action("move", dict(uci="e2e4"))
+                    await until(lambda: session.board.ply() == 2)
+                    peer.socket.close()
+                    await until(lambda: session.syncing)
+                    await until(lambda: session.playing)
+                    self.assertEqual(session.board.ply(), 2)
+                await session.action("resign", {})
+                await until(lambda: session.phase == "finished")
+            self.assertEqual(len(list(session.directory.glob("*.pgn"))), 2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            peer.socket.close()
 
 
 class TestBoard(unittest.IsolatedAsyncioTestCase):
@@ -188,8 +233,9 @@ class TestWebControls(AsyncHTTPTestCase):
         self.session.active = True
         self.feed.suspend()
         self.assertIsNone(await socket.read_message())
+        socket.close()
         with self.assertRaises(HTTPClientError):
-            await websocket_connect(observer)
+            await self.http_client.fetch(self.get_url("/api/v1/events"))
         for path, body in [("/book", None), ("/channel", "action=new_game"),
                            ("/channel", "action=picotutor&tutor=coach")]:
             with self.assertRaises(HTTPClientError) as error:

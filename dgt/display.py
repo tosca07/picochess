@@ -1617,7 +1617,11 @@ class DgtDisplay(DisplayMsg):
                 await DispatchDgt.fire(message.text)
             # A reconnect may be queued after CLOCK_START. Preserve the side
             # already requested by the game when setting up the found clock.
-            await self._set_clock(side=self._requested_clock_side, devs={message.dev})
+            session = getattr(self.dgtmenu, "opponents", None)
+            if session and session.active is True and session.handler and session.snapshot:
+                await session.handler.set_clock(session.clock())
+            else:
+                await self._set_clock(side=self._requested_clock_side, devs={message.dev})
             await self._exit_display(devs={message.dev})
 
         elif isinstance(message, Message.DGT_CLOCK_TIME):
