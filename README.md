@@ -117,6 +117,7 @@ Use `localhost` in your browser to open the web page. If you are running on anot
 For headless setups (for example DGT3000), you can use your phone browser as both display and audio output instead of local speakers.
 
 For local applications that follow a game, see the [experimental Event API](event-api.md).
+For the proposed FICS and Lichess integration, see the [external opponent architecture](docs/online-opponent.md).
 
 Wi-Fi setup (no network on first boot)
 --------------------------------------

@@ -1,5 +1,8 @@
 # Experimental PicoChess Event API
 
+The [external opponent proposal](docs/online-opponent.md) describes a separate
+bidirectional interface for online play. The observer endpoint below is read-only.
+
 ## Enable the Event API
 
 For a single session, start PicoChess with `--web-server 8080 --event-api`.
