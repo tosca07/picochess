@@ -115,6 +115,17 @@ Preserve the current X11 and Wayland split for retro/MAME artwork handling.
 - Post-`set pieces` non-king corrective lift-and-return should continue to
   switch artwork/web.
 
+## External Opponents
+
+See [docs/online-opponent.md](docs/online-opponent.md) for the participant
+protocol, DGT controls and simulator. Keep provider implementations outside
+PicoChess. In `Mode.EXTERNAL`, the selected connector supplies authoritative
+game snapshots. Only an explicit search starts matchmaking. A physical reset
+or takeback requires board correction, and a submitted move stays pending
+until resolved by the platform. Keep local analysis, hints, Tutor and ordinary
+observers disabled throughout play and recovery. The physical start-position
+and takeback rules below apply to local play.
+
 ## Start Position And `NEW_GAME` Rules
 
 Preserve the current distinction between physical eboard start-position scans

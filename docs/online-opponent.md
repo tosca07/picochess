@@ -1,18 +1,48 @@
 # External opponents in PicoChess
 
-**Status — architecture proposal for [issue #679](https://github.com/JohanSjoblom/picochess/issues/679).**
-The first targets are FICS and Lichess. The configuration, endpoint and JSON
-examples below are drafts for connector developers. The existing
-[Observer API](../event-api.md) is available today.
+**Experimental core implementation for [issue #679](https://github.com/JohanSjoblom/picochess/issues/679).**
+PicoChess supports a local opponent service for standard chess. FICS and Lichess
+are the first intended providers. Their clients are separate projects. Use the
+[local simulator](../examples/event_api/opponent.py) to test without an account.
 
-The aim is to sit down at an electronic board, select an opponent and a time
-control, and play a human opponent using only the board and DGT clock. A web
-client can offer the same controls. A future connector could also let two
-PicoChess users play each other.
+## Try a game
 
-Keep this document with the implementation. As each part ships, update its
-status and examples here so that connector authors can follow the same link
-from the development branch through to master.
+1. Set the following options in `picochess.ini`, keeping your existing web port.
+   Restart PicoChess between games. The first start creates a private token for
+   each configured service in the working directory.
+
+   ```ini
+   web-server = 8080
+   event-api = true
+   external-opponents = simulator
+   ```
+
+2. From the PicoChess directory, run the simulator as the same user. Adjust the
+   port in the URL if needed. Add `--reject-first` to test board correction.
+
+   ```sh
+   venv/bin/python examples/event_api/opponent.py --url ws://127.0.0.1:8080/api/v1/opponent
+   ```
+
+3. From Normal mode with a standard chess engine and no outstanding move,
+   choose **Mode → External**. On the DGT clock use the rightmost button to
+   open and select, the second and fourth buttons to cycle, and the leftmost
+   button to go back. Choose **Opponent → Simulator → 5+0 → White** or **Black**.
+   Reopen the menu and choose **New game**. The browser presents the same
+   preferences in a single list.
+4. Play on the physical board. With NOEBOARD, click the source and destination
+   on the web board. The simulator plays random legal replies, offers a draw
+   after its second move and accepts draw offers. Finish the game before
+   stopping the simulator. It holds its game in memory and can survive a
+   PicoChess restart only while the simulator itself stays running.
+5. Choose **Normal** to return to the local game. The confirmed online history
+   is separate from the local game. Each finished session writes a plain PGN
+   to `.opponents/<request>.pgn`. Transfer just that file when sharing a game.
+   The directory also contains private tokens.
+
+The core is opt-in. The web server hosts both WebSockets even on a standalone
+DGT Pi. No browser needs to be connected. The regular local engine still
+initialises at startup. External mode stops its searches and disables Tutor.
 
 ## Architecture and ownership
 
@@ -45,7 +75,7 @@ existing [relay](../relay/README.md) demonstrates move forwarding through the
 web API. Online play also needs session ownership, move confirmation and
 recovery on a standalone DGT Pi.
 
-Introduce `Mode.EXTERNAL` alongside `Mode.REMOTE`. Evaluate migration of Remote
+`Mode.EXTERNAL` coexists with `Mode.REMOTE`. Evaluate migration of Remote
 and removal of the old online engine paths once the new mode covers their use
 cases. Preserve existing modes during the MVP.
 
@@ -57,7 +87,7 @@ lists only configured external opponents. Preserve the user's engine, level,
 book, time control and Tutor preferences separately from the last connector and
 match preference.
 
-The proposed `picochess.ini` entries are shown below.
+For two independently installed services the configuration could be
 
 ```ini
 event-api = true
@@ -85,6 +115,7 @@ example, a connector could register with the following menu.
   "event": "opponent.register",
   "data": {
     "id": "lichess",
+    "token": "REPLACE_WITH_CONTENTS_OF_PRIVATE_TOKEN_FILE",
     "name": "Lichess",
     "menu": [
       {
@@ -113,21 +144,45 @@ matchmaking by itself. In particular, guard the usual physical start-position
 
 ## Session protocol
 
-Use a dedicated local JSON WebSocket, provisionally `/api/v1/opponent`.
-The existing `/api/v1/events` endpoint stays read-only. The session must work
-with no browser connected. Keep protocol translation separate from internal
-PicoChess messages so those messages can change independently.
+Connect to `ws://127.0.0.1:8080/api/v1/opponent` on the configured web port.
+Use a native WebSocket client without a browser Origin header. Send UTF-8 JSON
+text frames of up to 65,536 characters. Each frame has `version: 1`, a string
+`event` prefixed with `opponent.` and an object `data`. Invalid messages can
+close the connection with code 1008. Reconnect and register after a disconnect.
 
-Allow one registration per configured ID. Only the selected connector can
-supply state for its active game. An ID identifies a connector but does not
-authenticate it. Agree on local authentication before granting game authority.
+Connector IDs use lowercase letters, digits, underscores and hyphens, beginning
+with a letter or digit, up to 63 characters. Supply the contents of
+`.opponents/<id>.token` in the first registration frame. Give each service
+only its own token. On POSIX, new files use mode 0600 and the directory 0700.
+On Windows use a private account directory with appropriate access controls.
+Only one connection can own each ID. PicoChess replies with `opponent.registered`
+and the ID. A registered connector starts in `ready` status.
 
-| Direction | Proposed messages | Purpose |
+Menus accept up to five levels, 64 entries per list and 256 unique leaves.
+IDs can use letters, digits, dots, underscores, colons and hyphens. Labels are
+printable text up to 64 characters, short labels up to 11. Avoid double quotes,
+angle brackets and backslashes. Treat labels as plain text.
+
+| Direction | Event suffix | Data and behaviour |
 |---|---|---|
-| Connector → PicoChess | `opponent.register`, `opponent.menu`, `opponent.status` | Identify service, update options and report availability |
-| PicoChess → connector | `opponent.select`, `opponent.search`, `opponent.cancel` | Choose a preference, start or cancel matchmaking |
-| PicoChess → connector | `opponent.move`, `opponent.resign`, `opponent.sync` | Submit a move, resign or request current state |
-| Connector → PicoChess | `opponent.game_state` | Confirm play, restore a session or report the result |
+| Connector → core | `menu` | Replace `menu` with a complete tree. An invalidated selection must be chosen again. |
+| Connector → core | `status` | Set `status` to `connecting`, `ready` or `offline`. Returning to ready triggers recovery of an interrupted game. |
+| Core → connector | `select` | Remember the leaf ID in `selection`. |
+| Core → connector | `search` | Start matchmaking for `selection`. Persist the unique `request` string before contacting the provider. |
+| Core → connector | `cancel` | Attempt to cancel the outstanding search. |
+| Connector → core | `cancelled` | Echo `request` once the search has ended without a game. If already paired, return the actual game state. |
+| Core → connector | `move` | Submit `uci` against the confirmed `revision`. |
+| Core → connector | `resign`, `draw_offer`, `draw_accept`, `draw_decline` | Send the requested action to the provider and report the resulting state. |
+| Core → connector | `sync` | Restore by `request`, `game_id` and last known `revision`. A pending search has a null game ID and revision −1. |
+| Connector → core | `game_state` | Supply the full authoritative snapshot below. |
+
+From search onwards, echo the exact `request` on every snapshot. Keep the same
+`game_id` throughout a game. Order updates by a monotonically increasing integer
+`revision` per request, including clock corrections, draw changes and rejections.
+After a service restart, use the revision in `sync` to resume numbering. The
+first snapshot after reconnect may repeat the last revision. Resolve any
+uncertain move with the provider before replying. An unresolved search must
+never trigger a second search.
 
 The interaction mode describes how the user is playing. A separate session
 state describes progress within that mode.
@@ -151,6 +206,7 @@ For example, the following position follows 1. e4 e5 2. Nf3 Nc6.
   "version": 1,
   "event": "opponent.game_state",
   "data": {
+    "request": "0123456789abcdef0123456789abcdef",
     "game_id": "abc123",
     "revision": 4,
     "status": "playing",
@@ -165,6 +221,12 @@ For example, the following position follows 1. e4 e5 2. Nf3 Nc6.
   }
 }
 ```
+
+To reject a move, send the unchanged confirmed history with `rejected: true`
+and a higher revision. An ordinary clock update preserves the pending move.
+Set `draw_offer` to the offering colour or null. Use `status: "finished"`,
+a null running side and a result of `1-0`, `0-1`, `1/2-1/2` or `*` for an abort.
+The platform decides when the game ends.
 
 Here `startpos` denotes the standard starting position. Replaying the UCI move
 strings from the initial position restores castling rights, en passant,
@@ -259,9 +321,10 @@ Enforce it at the action and data sources as well as in the menus.
 
 ## Validation and open questions
 
-Start with an independent simulator so PicoChess and the real connectors can
-progress in parallel. Exercise the same interface from a DGT clock and the web
-client. Verify physical timing on real boards before retiring legacy paths.
+Run `venv/bin/python -m unittest tests.test_online_opponent` for the focused
+suite. Exercise the same workflow on real hardware before retiring legacy paths.
+Existing [observers](../event-api.md) disconnect on entry. New observer
+connections receive HTTP 403 until the user returns to Normal mode.
 
 | Test | Expected outcome |
 |---|---|
@@ -274,11 +337,9 @@ client. Verify physical timing on real boards before retiring legacy paths.
 | Request hints or reconnect an observer during recovery | No assistance or observer game data is exposed |
 | Leave after game end | Restore previous local playing preferences |
 
-Before freezing the protocol, agree with connector authors on the following.
+### Remaining integration questions
 
-- How should a local connector authenticate and reclaim its ID after restart?
-- How should submissions and rejections be identified, and how should
-  revisions survive a connector restart or a clock-only update?
-- Which draw, abort and challenge actions belong in the first version?
-- How should a user resolve a session if the provider cannot recover it?
-- What clock correction threshold works reliably on physical DGT clocks?
+- Test real DGT clock correction thresholds and reconnection timing.
+- Agree with providers on recovery when a server can no longer identify a game.
+  The core currently stays in synchronisation until the service resolves it.
+- Evaluate provider-specific challenge workflows and migration of legacy Remote.

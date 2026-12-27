@@ -1211,15 +1211,13 @@ class OpponentControls(ServerRequestHandler):
     def get(self):
         session = self.shared["opponents"]
         self.set_header("Cache-Control", "no-store")
-        if session.active and session.handler is None:
-            raise tornado.web.HTTPError(503)
         if not session.active:
             self.write({"active": False})
             return
         data = session.snapshot or {}
         self.write(dict(
             active=True, phase=session.phase, services=session.choices(), selected=session.selected,
-            selection=session.saved.get("selection"), physical=session.handler.physical,
+            selection=session.saved.get("selection"), physical=session.handler is None or session.handler.physical,
             correction=session.correct, pending=session.pending.uci() if session.pending else None,
             board=session.board.board_fen() if data else None, turn=chess.COLOR_NAMES[session.board.turn],
             clock=session.clock() if data else None,

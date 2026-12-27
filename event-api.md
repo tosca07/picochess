@@ -1,6 +1,6 @@
 # Experimental PicoChess Event API
 
-The [external opponent proposal](docs/online-opponent.md) describes a separate
+The [external opponent guide](docs/online-opponent.md) describes a separate
 bidirectional interface for online play. The observer endpoint below is read-only.
 
 ## Enable the Event API
