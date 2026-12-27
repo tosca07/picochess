@@ -347,6 +347,7 @@ class Mode(MyEnum):
     ANALYSIS = "B00_mode_analysis_menu"
     KIBITZ = "B00_mode_kibitz_menu"
     OBSERVE = "B00_mode_observe_menu"
+    EXTERNAL = "B00_mode_external_menu"
     REMOTE = "B00_mode_remote_menu"
     ENGINE_MATCH = "B00_mode_engine_match_menu"
     PONDER = "B00_mode_ponder_menu"
@@ -362,6 +363,7 @@ class Mode(MyEnum):
             Mode.KIBITZ,
             Mode.OBSERVE,
             Mode.REMOTE,
+            Mode.EXTERNAL,
             Mode.ENGINE_MATCH,
             Mode.PONDER,
             Mode.PGNREPLAY,
@@ -370,7 +372,7 @@ class Mode(MyEnum):
     @classmethod
     def menu_items(cls):
         """Return modes exposed to users; ENGINE_MATCH is a configured REMOTE variant."""
-        return [mode for mode in cls.items() if mode != Mode.ENGINE_MATCH]
+        return [mode for mode in cls.items() if mode not in (Mode.ENGINE_MATCH, Mode.EXTERNAL)]
 
 
 class ModeLoop(object):

@@ -102,3 +102,67 @@ class TestSocket(AsyncHTTPTestCase):
             else:
                 self.assertIsNone(reply)
         accepted.close()
+
+
+class TestBoard(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from opponent.core import ExternalOpponent
+        from dgt.util import EBoard, Mode
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        session = self.session = Session(["test"], directory.name)
+        session.register(Mock(), registration(session))
+        main = Mock(board_type=EBoard.DGT, pico_talker=None)
+        main.state.interaction_mode = Mode.NORMAL
+        main.state.variant = "chess"
+        main.state.done_computer_fen = None
+        main.state.position_checkpoint_restore_pending = False
+        main.state.user_move_revision = 0
+        main.state.stop_clock = AsyncMock()
+        main.state.picotutor.set_analysis_enabled = AsyncMock()
+        main.stop_search_with_outcome = AsyncMock()
+        main.shared = {"event_api": Mock()}
+        self.handler = ExternalOpponent(session, main, AsyncMock())
+        self.handler.display._reset_moves_and_score = Mock()
+        self.handler.text = AsyncMock()
+        await self.handler.control("enter", {})
+        await self.handler.control("select", dict(id="test", selection="fast"))
+        await self.handler.control("search", {})
+        self.handler.menu.get_dgt_fen.return_value = session.board.board_fen()
+        await session.receive("test", "game_state", snapshot(session, []))
+        await self.handler.update("position")
+
+    async def test_physical_confirmation_and_reset(self):
+        s = self.session
+        board = s.board.copy()
+        board.push_uci("e2e4")
+        await self.handler.scan(board.board_fen())
+        self.assertEqual(s.pending.uci(), "e2e4")
+        self.assertEqual(s.board.ply(), 0)
+        board.push_uci("e7e5")
+        await self.handler.update(await s.receive("test", "game_state", snapshot(s, ["e2e4", "e7e5"], 2)))
+        self.handler.display._process_computer_move.assert_awaited_once()
+        ticks = self.handler.display._set_clock.await_count
+        await self.handler.scan(board.board_fen())
+        self.assertFalse(s.correct)
+        self.assertEqual(ticks, self.handler.display._set_clock.await_count)
+        await self.handler.scan(board.root().board_fen())
+        self.assertEqual(s.board.ply(), 2)
+        with self.assertRaises(ValueError):
+            await self.handler.control("leave", {})
+
+    async def test_slide_and_rejection(self):
+        s = self.session
+        board = s.board.copy()
+        board.push_uci("e2e3")
+        self.handler.menu.get_dgt_fen.return_value = board.board_fen()
+        await self.handler.scan(board.board_fen())
+        board = s.board.copy()
+        board.push_uci("e2e4")
+        await self.handler.scan(board.board_fen())
+        self.assertEqual(s.pending.uci(), "e2e3")
+        await self.handler.update(await s.receive("test", "game_state", dict(snapshot(s, [], 2), rejected=True)))
+        self.assertTrue(s.correct)
+        self.assertIsNone(s.pending)
+        await self.handler.scan(s.board.board_fen())
+        self.assertFalse(s.correct)

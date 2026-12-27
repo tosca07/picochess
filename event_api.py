@@ -15,6 +15,7 @@ class EventFeed:
     """Translate display messages into public events, retaining state for late observers."""
 
     def __init__(self):
+        self.suspended = False
         self.clients = set()
         self.sequence = 0
         self.game_id = 0
@@ -51,7 +52,16 @@ class EventFeed:
             if client.topics is None or event in client.topics or event.split(".")[0] + ".*" in client.topics:
                 client.send(self.envelope(event, data))
 
+    def suspend(self):
+        self.suspended = True
+        for client in tuple(self.clients):
+            client.close(1008, "External mode")
+        self.clients.clear()
+        self.analysis.clear()
+
     def publish(self, message, tutor):
+        if self.suspended:
+            return
         if isinstance(message, Message.WEB_ANALYSIS):
             self.update_analysis(message.analysis)
             return
@@ -159,12 +169,17 @@ class ObserverSocket(WebSocketHandler):
         self.writer = None
 
     def prepare(self):
+        if self.feed.suspended:
+            raise HTTPError(403)
         if not ip_address(self.request.remote_ip).is_loopback or self.request.host_name not in (
             "localhost", "127.0.0.1", "::1", "[::1]"
         ):
             raise HTTPError(403)
 
     def open(self):
+        if self.feed.suspended:
+            self.close(1008, "External mode")
+            return
         self.feed.clients.add(self)
         self.send(self.feed.envelope("state.snapshot", self.feed.snapshot()))
         self.writer = asyncio.create_task(self.write_events())

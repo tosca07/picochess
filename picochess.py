@@ -398,6 +398,19 @@ async def main() -> None:
 
     non_main_tasks.add(asyncio.create_task(pico_talker.message_consumer()))
 
+    opponents = None
+    if getattr(args, "external_opponents", "") and args.event_api and args.web_server_port:
+        from opponent.session import Session
+        from dgt.util import Mode as InteractionMode
+
+        ids = [name.strip() for name in args.external_opponents.split(",") if name.strip()]
+        opponents = await asyncio.to_thread(Session, ids, ".opponents")
+        shared["opponents"] = opponents
+        state.dgtmenu.opponents = opponents
+        if opponents.active:
+            state.interaction_mode = InteractionMode.EXTERNAL
+            state.dgtmenu.set_mode(InteractionMode.EXTERNAL)
+
     # Launch web server
     if args.web_server_port:
         my_web_server = WebServer()
@@ -405,6 +418,8 @@ async def main() -> None:
             from event_api import EventFeed
 
             shared["event_api"] = EventFeed()
+            if opponents and opponents.active:
+                shared["event_api"].suspend()
         shared["dgtmenu"] = state.dgtmenu
         shared["tutor_watch_active"] = bool(
             state.dgtmenu.get_picowatcher() or state.dgtmenu.get_picocoach() != PicoCoach.COACH_OFF
@@ -549,6 +564,13 @@ async def main() -> None:
             non_main_tasks.add(main_loop.create_task(overlay_task))
 
     await my_main.initialise(time_text)
+    if opponents:
+        from opponent.core import ExternalOpponent
+
+        my_main.external = ExternalOpponent(opponents, my_main, my_dgt_display)
+        if opponents.active:
+            async with opponents.lock:
+                await my_main.external.enter()
     main_task = main_loop.create_task(my_main.event_consumer())  # start main message loop
     board_wait_task = main_loop.create_task(my_main.wait_for_board_connection())
     non_main_tasks.add(board_wait_task)  # ensure it gets cancelled on shutdown if still waiting

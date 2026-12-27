@@ -67,7 +67,7 @@ class OpponentSocket(WebSocketHandler):
                 await session.handler.update(change)
             return
         if session.selected == self.name:
-            if session.syncing and session.catalog[self.name]["status"] == "ready":
+            if session.handler and session.syncing and session.catalog[self.name]["status"] == "ready":
                 await session.action("sync", {})
             elif not session.busy and session.saved.get("selection") not in session.catalog[self.name]["leaves"]:
                 await session.persist(selection=None)

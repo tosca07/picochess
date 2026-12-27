@@ -484,6 +484,11 @@ class DgtDisplay(DisplayMsg):
         if pairing_ipc.is_active():
             await pairing_ipc.forward_button(button, message.dev)
             return
+        session = getattr(self.dgtmenu, "opponents", None)
+        if session is not None and session.active is True and button not in (0x11, 0x20):
+            if session.handler:
+                await session.handler.clock_menu.button(button)
+            return
         if not self.dgtmenu.get_engine_restart():
             if button == 0:
                 await self._process_button0(message.dev)
@@ -630,6 +635,11 @@ class DgtDisplay(DisplayMsg):
         if self.dgtmenu.get_flip_board() and raw:  # Flip the board if needed
             fen = flip_board_fen(fen)
 
+        session = getattr(self.dgtmenu, "opponents", None)
+        if session is not None and session.active is True:
+            self.dgtmenu.set_dgt_fen(fen)
+            await Observable.fire(Event.FEN(fen=fen))
+            return
         logger.debug("DGT-Fen [%s]", fen)
         artwork_lift_return = self._track_artwork_lift(fen, raw, message.timestamp)
         if fen == self.dgtmenu.get_dgt_fen() and not artwork_lift_return:

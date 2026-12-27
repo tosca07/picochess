@@ -148,3 +148,4 @@ release-assets/
 
 # remote logs downloaded to dev machines
 rlogs/
+/.opponents/

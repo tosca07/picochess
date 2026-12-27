@@ -127,7 +127,7 @@ def should_stop_analysis_after_game_end(
 
 def tutor_analysis_allowed(interaction_mode: Mode, variant: str) -> bool:
     """Tutor analyses standard chess only, and never in PONDER, which always shows the selected engine."""
-    return interaction_mode != Mode.PONDER and variant == "chess"
+    return interaction_mode not in (Mode.PONDER, Mode.EXTERNAL) and variant == "chess"
 
 
 @dataclass(frozen=True)

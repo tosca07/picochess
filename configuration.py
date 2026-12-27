@@ -171,6 +171,9 @@ class Configuration:
             "--event-api", action="store_true", help="enable local read-only observers on the web server"
         )
         self.parser.add_argument(
+            "--external-opponents", default="", help="comma-separated IDs of local opponent services"
+        )
+        self.parser.add_argument(
             "--web-speech-local",
             type=str_to_bool,
             default=False,

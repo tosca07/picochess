@@ -1293,6 +1293,8 @@ class ChannelHandler(ServerRequestHandler):
 
     async def post(self):
         action = self.get_argument("action")
+        if self.shared and self.shared.get("opponents") and self.shared["opponents"].active:
+            raise tornado.web.HTTPError(409, "External game controls only")
         logger.info(f"POST recibido con action: {action}")
         dgttranslate = self.shared.get("dgttranslate") if self.shared else None
         dgtmenu = self.shared.get("dgtmenu") if self.shared else None
@@ -3173,6 +3175,10 @@ class WebServer:
             from event_api import ObserverSocket
 
             handlers.append((r"/api/v1/events", ObserverSocket, dict(feed=shared["event_api"])))
+        if "opponents" in shared:
+            from opponent.socket import OpponentSocket
+
+            handlers.append((r"/api/v1/opponent", OpponentSocket, dict(session=shared["opponents"])))
         if UploadHandler is not None:
             handlers.extend(
                 [

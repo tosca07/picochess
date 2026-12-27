@@ -108,7 +108,6 @@ class Session:
         self.active = bool(self.saved.get("request"))
         self.syncing = self.active
         self.started = time.monotonic()
-        self.physical = None
         self.correct = False
         self.handler = None
 
@@ -230,6 +229,9 @@ class Session:
                 require(data[field] == previous[field])
             require(data["moves"][:len(previous["moves"])] == previous["moves"])
         finished = data["status"] == "finished"
+        if finished:
+            from .core import record_game
+            await asyncio.to_thread(record_game, self.directory, board, data)
         await self.persist(game_id=data["game_id"], revision=revision,
                            request=None if finished else data["request"])
         changed = not previous or data["moves"] != previous["moves"]

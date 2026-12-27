@@ -942,7 +942,7 @@ class TestPicochessAnalysisRouting(unittest.TestCase):
             (False, True),
             (False, True),
         ):
-            expected = mode != Mode.PONDER and variant == "chess" and (
+            expected = mode not in (Mode.PONDER, Mode.EXTERNAL) and variant == "chess" and (
                 pgn_mode or skip_engine or not engine_plays or user_turn
             )
             with self.subTest(

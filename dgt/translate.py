@@ -127,6 +127,8 @@ class DgtTranslate(object):
         maxtime = int(code[1:]) / 10
         wait = False
 
+        if text_id == "mode_external_menu":
+            text_id, msg = "default", "External"
         if text_id == "default":
             entxt = Dgt.DISPLAY_TEXT(
                 web_text=msg[:38],

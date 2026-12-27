@@ -379,6 +379,7 @@ class MainLoop:
         self.background_analyse_timer = AsyncRepeatingTimer(
             FLOAT_MIN_BACKGROUND_TIME, self._pv_score_depth_analyser, loop=self.loop
         )
+        self.external = None
         self.shared = shared
         self.shared.setdefault("system_info", {})["game_started"] = self.state.game_started
         self.artwork_overlay = ArtworkOverlay()
@@ -884,6 +885,8 @@ class MainLoop:
         ``msg`` may be None when the caller already emitted the move and any
         related pre-search display messages.
         """
+        if getattr(self.state, "interaction_mode", None) == Mode.EXTERNAL:
+            return
         self.state.engine_search_revision += 1
         search_revision = self.state.engine_search_revision
         rebased_for_recovery = await self._apply_pending_mame_recovery_rebase()
@@ -3730,7 +3733,7 @@ class MainLoop:
 
     def need_engine_analyser(self) -> bool:
         """return true if engine is analysing moves based on PlayMode"""
-        if self.state.position_checkpoint_restore_pending:
+        if self.state.interaction_mode == Mode.EXTERNAL or self.state.position_checkpoint_restore_pending:
             return False
         if self.pgn_mode() or (self.engine and self.engine.should_skip_engine_analyser()):
             return False
@@ -4086,6 +4089,8 @@ class MainLoop:
     async def analyse(self, triggered_by_timer: bool = False, allow_autoplay: bool = True) -> InfoDict | None:
         """analyse, observe etc depening on mode - create analysis info
         this is executed periodically in the background_analyse_timer task"""
+        if self.state.interaction_mode == Mode.EXTERNAL:
+            return None
         checkpoint_restore_pending = self.state.position_checkpoint_restore_pending
         cycle_action = decide_analysis_cycle_action(
             AnalysisCycleContext(
@@ -5460,6 +5465,9 @@ class MainLoop:
 
     async def process_main_events(self, event):
         """Consume event from evt_queue"""
+        external = getattr(self, "external", None)
+        if external is not None and await external.event(event):
+            return
         if (
             not isinstance(event, Event.CLOCK_TIME)
             and not isinstance(event, Event.NEW_DEPTH)
@@ -7519,6 +7527,10 @@ class MainLoop:
                 mode_text = self.state.dgttranslate.text("Y10_errormode")
                 msg = Message.INTERACTION_MODE(mode=old_interaction_mode, mode_text=mode_text, show_ok=False)
                 await DisplayMsg.show(msg)
+                return
+
+            if event.mode == Mode.EXTERNAL:
+                self.state.dgtmenu.set_mode(old_interaction_mode)
                 return
 
             playing_modes = {

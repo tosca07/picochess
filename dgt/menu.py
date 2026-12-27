@@ -1381,6 +1381,16 @@ class DgtMenu(object):
         text = self.dgttranslate.text(Top.MODE.value)
         return text
 
+    def _step_mode(self, forward):
+        step = ModeLoop.next if forward else ModeLoop.prev
+        if getattr(self, "opponents", None):
+            modes = Mode.menu_items() + [Mode.EXTERNAL]
+            current = ModeLoop._menu_mode(self.menu_mode)
+            self.menu_mode = modes[(modes.index(current) + (1 if forward else -1)) % len(modes)]
+        else:
+            self.menu_mode = step(self.menu_mode)
+        return self.dgttranslate.text(self.menu_mode.value)
+
     def enter_mode_type_menu(self):
         """Set the menu state."""
         self.state = MenuState.MODE_TYPE
@@ -4164,8 +4174,7 @@ class DgtMenu(object):
             text = self.dgttranslate.text(self.menu_top.value)
 
         elif self.state == MenuState.MODE_TYPE:
-            self.menu_mode = ModeLoop.prev(self.menu_mode)
-            text = self.dgttranslate.text(self.menu_mode.value)
+            text = self._step_mode(False)
 
         elif self.state == MenuState.MODE_PGNREPLAY_FAST:
             text = self.enter_mode_pgnreplay_tutor_menu()
@@ -4886,8 +4895,7 @@ class DgtMenu(object):
             text = self.dgttranslate.text(self.menu_top.value)
 
         elif self.state == MenuState.MODE_TYPE:
-            self.menu_mode = ModeLoop.next(self.menu_mode)
-            text = self.dgttranslate.text(self.menu_mode.value)
+            text = self._step_mode(True)
 
         elif self.state == MenuState.MODE_PGNREPLAY_FAST:
             text = self.enter_mode_pgnreplay_tutor_menu()
