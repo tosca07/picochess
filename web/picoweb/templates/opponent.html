@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>External opponent · PicoChess</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#14191c; color:#f0f3f5; font:16px system-ui,sans-serif; color-scheme:dark }
+main { margin:auto; padding:2vmin; display:grid; grid-template-columns:min(76vh,57vw) 1fr; gap:3vmin; max-width:1100px }
+#board { display:grid; grid-template-columns:repeat(8,1fr); aspect-ratio:1 }
+button,select { font:inherit; border:0; padding:.7em; color:inherit; background:#303c42; border-radius:.4em; cursor:pointer }
+button:hover { filter:brightness(1.15) }
+button:disabled { opacity:.55; cursor:default }
+button.primary { background:#327d70 }
+#board button { padding:0; border-radius:0; background:#e4ddc9 center/95% no-repeat }
+#board .dark { background-color:#779286 }
+#board .last { box-shadow:inset 0 0 0 5px #f4c559 }
+#board .selected { outline:4px solid #2276c1; outline-offset:-4px }
+.player { display:flex; align-items:center; justify-content:space-between; gap:.3em; padding:.4em 0; overflow-wrap:anywhere }
+time { font:600 1.4em monospace; padding:.15em .4em; border-radius:.2em }
+.running { background:#bde8d4; color:#112b25 }
+h1 { font-size:1.35em }
+#actions { display:flex; gap:.5em; flex-wrap:wrap }
+#actions select { width:100% }
+#error { color:#ffb6a0 }
+#moves { overflow:auto; max-height:30vh; line-height:1.7 }
+@media(max-aspect-ratio:1/1) { main { grid-template-columns:1fr; gap:0 } }
+</style>
+</head>
+<body>
+<main>
+<section>
+<div class="player"><span id="top"></span><time id="topTime"></time></div>
+<div id="board" aria-label="Chessboard"></div>
+<div class="player"><span id="bottom"></span><time id="bottomTime"></time></div>
+</section>
+<section>
+<h1>Opponent</h1>
+<p id="status" role="status"></p>
+<div id="actions"></div>
+<p id="error" role="alert"></p>
+<div id="moves"></div>
+</section>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+let state, selected, positionKey, menuKey, sending = false;
+async function send(action, extra = {}) {
+    if (sending) return;
+    sending = true;
+    byId('error').textContent = '';
+    try {
+        const response = await fetch('/opponent', {method:'POST', body:JSON.stringify({action,...extra})});
+        if (!response.ok) throw Error();
+        if (action === 'leave') location.reload();
+    } catch {
+        byId('error').textContent = 'Action unavailable. Check the current game and connection.';
+    } finally {
+        sending = false;
+    }
+}
+function squareClick(square, piece) {
+    if (state.physical || state.phase !== 'playing' || state.pending || state.game.user_color !== state.turn) return;
+    if (piece && (piece === piece.toUpperCase()) === (state.turn === 'white')) {
+        selected = {square, piece};
+        renderBoard();
+    } else if (selected) {
+        let uci = selected.square + square;
+        if (selected.piece.toLowerCase() === 'p' && /[18]$/.test(square)) {
+            const promotion = prompt('Promote to q, r, b or n', 'q');
+            if (!/^[qrbn]$/.test(promotion)) return;
+            uci += promotion;
+        }
+        selected = null;
+        renderBoard();
+        send('move', {uci, game_id:state.game.game_id, revision:state.game.revision});
+    }
+}
+function renderBoard() {
+    const board = byId('board');
+    board.replaceChildren();
+    const pieces = (state.board || '8/8/8/8/8/8/8/8').replaceAll('/', '').replace(/[1-8]/g, n => ' '.repeat(+n));
+    const last = (state.game.moves || []).at(-1) || '';
+    for (let i=0; i<64; i++) {
+        const index = state.game.user_color === 'black' ? 63-i : i;
+        const row = Math.floor(index/8), col = index%8;
+        const square = 'abcdefgh'[col] + (8-row);
+        const piece = pieces[index].trim();
+        const button = document.createElement('button');
+        button.setAttribute('aria-label', square + ' ' + piece);
+        button.classList.toggle('dark', !!((row+col)%2));
+        button.classList.toggle('last', last.includes(square));
+        button.classList.toggle('selected', selected?.square === square);
+        if (piece) {
+            const code = (piece === piece.toUpperCase() ? 'w' : 'b') + piece.toUpperCase();
+            button.style.backgroundImage = 'url(/static/css/chessground/images/pieces/merida/' + code + '.svg)';
+        }
+        button.onclick = () => squareClick(square,piece);
+        board.append(button);
+    }
+}
+function renderMenu() {
+    const actions = byId('actions');
+    actions.replaceChildren();
+    function control(text, action, primary=false) {
+        const button = document.createElement('button');
+        button.textContent = text;
+        button.classList.toggle('primary',primary);
+        button.onclick = () => {
+            if (['resign','draw_accept'].includes(action) && !confirm(text + '?')) return;
+            send(action);
+        };
+        actions.append(button);
+    }
+    if (state.phase === 'playing') {
+        const offer = state.game.draw_offer;
+        if (!offer) control('Offer draw','draw_offer');
+        if (offer && offer !== state.game.user_color) {
+            control('Accept draw','draw_accept',true);
+            control('Decline draw','draw_decline');
+        }
+        control('Resign','resign');
+    } else if (state.phase === 'searching') {
+        control('Cancel search','cancel');
+    } else if (state.phase === 'synchronising') {
+        control('Retry sync','sync');
+    } else {
+        const select = document.createElement('select');
+        select.setAttribute('aria-label','Opponent and preference');
+        select.add(new Option('Choose opponent and preference',''));
+        function addItems(service, items, path) {
+            for (const item of items) {
+                const title = path + ' / ' + item.label;
+                if (item.items) addItems(service, item.items, title);
+                else {
+                    const chosen = service.id === state.selected && item.id === state.selection;
+                    const value = JSON.stringify({id:service.id, selection:item.id});
+                    select.add(new Option(title,value,chosen,chosen));
+                }
+            }
+        }
+        for (const service of state.services) {
+            if (service.status === 'ready') addItems(service,service.menu,service.name);
+            else {
+                const option = new Option(service.name + ' · ' + service.status);
+                option.disabled = true;
+                select.add(option);
+            }
+        }
+        select.onchange = () => {
+            if (select.value) send('select',JSON.parse(select.value));
+        };
+        actions.append(select);
+        if (select.value) control('New game','search',true);
+        control('Return to normal','leave');
+    }
+}
+function render() {
+    const game = state.game;
+    const player = game.user_color || 'white';
+    for (const id of ['top','bottom']) {
+        const color = id === 'bottom' ? player : (player === 'white' ? 'black' : 'white');
+        byId(id).textContent = game[color] || color;
+        const clock = byId(id+'Time');
+        const t = Math.ceil((state.clock?.[color+'_ms'] || 0)/1000);
+        clock.textContent = Math.floor(t/60) + ':' + String(t%60).padStart(2,'0');
+        clock.classList.toggle('running',state.clock?.running === color);
+    }
+    let status = state.phase;
+    if (state.phase === 'playing') {
+        status = state.pending ? 'Submitted ' + state.pending : state.correction ? 'Set pieces' :
+            state.turn === player ? 'Your move' : 'Opponent to move';
+        if (game.draw_offer) status += ' · Draw offered by ' + game.draw_offer;
+    }
+    if (state.phase === 'synchronising') status += ' · estimated clocks';
+    byId('status').textContent = game.result || status;
+    const key = JSON.stringify([game.game_id,game.moves,state.board]);
+    if (key !== positionKey) {
+        selected = null;
+        positionKey = key;
+        renderBoard();
+        byId('moves').textContent = (game.moves || []).join('  ');
+        byId('moves').scrollTop = byId('moves').scrollHeight;
+    }
+    const menu = JSON.stringify([state.phase,state.services,state.selection,state.selected,game.draw_offer]);
+    if (menu !== menuKey) {
+        menuKey = menu;
+        renderMenu();
+    }
+}
+async function refresh() {
+    try {
+        const response = await fetch('/opponent',{cache:'no-store'});
+        if (!response.ok) throw Error();
+        state = await response.json();
+        if (!state.active) return location.reload();
+        render();
+    } catch {
+        byId('status').textContent = 'Connection lost';
+    }
+    setTimeout(refresh,500);
+}
+refresh();
+</script>
+</body>
+</html>

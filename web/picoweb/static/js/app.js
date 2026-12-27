@@ -4062,6 +4062,10 @@ $(function () {
             ws.onmessage = function (e) {
                 var data = JSON.parse(e.data);
                 switch (data.event) {
+                    case 'ExternalMode':
+                        window.externalOpponentEnabled = true;
+                        if (data.active) window.location.reload();
+                        break;
                     case 'Fen':
                         pickPromotion(null) // reset promotion dialog if still showing
                         clearBrainHint();

@@ -121,7 +121,7 @@ class TestBoard(unittest.IsolatedAsyncioTestCase):
         main.state.stop_clock = AsyncMock()
         main.state.picotutor.set_analysis_enabled = AsyncMock()
         main.stop_search_with_outcome = AsyncMock()
-        main.shared = {"event_api": Mock()}
+        main.shared = {"event_api": Mock(), "external_changed": Mock()}
         self.handler = ExternalOpponent(session, main, AsyncMock())
         self.handler.display._reset_moves_and_score = Mock()
         self.handler.text = AsyncMock()
@@ -166,3 +166,38 @@ class TestBoard(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(s.pending)
         await self.handler.scan(s.board.board_fen())
         self.assertFalse(s.correct)
+
+
+class TestWebControls(AsyncHTTPTestCase):
+    def get_app(self):
+        from server import WebServer
+        from event_api import EventFeed
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.session = Session(["test"], directory.name)
+        self.session.handler = Mock(physical=False, control=AsyncMock())
+        self.feed = EventFeed()
+        return WebServer().make_app("", "", "", {"event_api": self.feed, "opponents": self.session})
+
+    @gen_test
+    async def test_external_restrictions(self):
+        from tornado.httpclient import HTTPClientError
+        observer = self.get_url("/api/v1/events").replace("http:", "ws:")
+        socket = await websocket_connect(observer)
+        await socket.read_message()
+        self.session.active = True
+        self.feed.suspend()
+        self.assertIsNone(await socket.read_message())
+        with self.assertRaises(HTTPClientError):
+            await websocket_connect(observer)
+        for path, body in [("/book", None), ("/channel", "action=new_game"),
+                           ("/channel", "action=picotutor&tutor=coach")]:
+            with self.assertRaises(HTTPClientError) as error:
+                await self.http_client.fetch(self.get_url(path), method="POST" if body else "GET", body=body)
+            self.assertIn(error.exception.code, (403, 409))
+        page = await self.http_client.fetch(self.get_url("/"))
+        self.assertIn(b"External opponent", page.body)
+        self.assertNotIn(b"stockfish", page.body)
+        response = await self.http_client.fetch(self.get_url("/opponent"))
+        self.assertNotIn(self.session.tokens["test"].encode(), response.body)
+        self.assertTrue(json.loads(response.body)["active"])

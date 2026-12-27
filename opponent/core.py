@@ -46,6 +46,7 @@ class ExternalOpponent:
         self.previous_clock = self.display.time_control
         s.active = True
         self.main.shared["event_api"].suspend()
+        self.main.shared["external_changed"]()
         self.main._invalidate_engine_search_results()
         state.user_move_revision += 1
         self.main.cancel_brain_hint_timer(resume_paused_clock=False)

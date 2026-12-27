@@ -1205,6 +1205,44 @@ class ServerRequestHandler(tornado.web.RequestHandler):
         pass
 
 
+class OpponentControls(ServerRequestHandler):
+    """Human controls. Only the authenticated participant socket can supply game state."""
+
+    def get(self):
+        session = self.shared["opponents"]
+        self.set_header("Cache-Control", "no-store")
+        if session.active and session.handler is None:
+            raise tornado.web.HTTPError(503)
+        if not session.active:
+            self.write({"active": False})
+            return
+        data = session.snapshot or {}
+        self.write(dict(
+            active=True, phase=session.phase, services=session.choices(), selected=session.selected,
+            selection=session.saved.get("selection"), physical=session.handler.physical,
+            correction=session.correct, pending=session.pending.uci() if session.pending else None,
+            board=session.board.board_fen() if data else None, turn=chess.COLOR_NAMES[session.board.turn],
+            clock=session.clock() if data else None,
+            game={key: data.get(key) for key in ("game_id", "revision", "white", "black", "moves",
+                                                "user_color", "result", "draw_offer")},
+        ))
+
+    async def post(self):
+        if not await _require_auth_if_remote(self, "Control"):
+            return
+        session = self.shared["opponents"]
+        if not session.handler:
+            raise tornado.web.HTTPError(503)
+        try:
+            data = json.loads(self.request.body)
+            if not isinstance(data, dict):
+                raise ValueError()
+            await session.handler.control(data["action"], data)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise tornado.web.HTTPError(409, "Opponent action unavailable")
+        self.write({"success": True})
+
+
 class ChannelHandler(ServerRequestHandler):
 
     async def process_board_scan(self):
@@ -2151,6 +2189,10 @@ class EventHandler(WebSocketHandler):
     def open(self, *args: str, **kwargs: str):
         EventHandler.clients.add(self)
         client_ips.append(self.real_ip())
+        if self.shared and self.shared.get("opponents"):
+            self.write_message({"event": "ExternalMode", "active": self.shared["opponents"].active})
+            if self.shared["opponents"].active:
+                return
         # Sync newly connected client with last known board state, if available.
         if self.shared and "last_dgt_move_msg" in self.shared:
             try:
@@ -2509,6 +2551,8 @@ class BookHandler(ServerRequestHandler):
 
     async def get(self, *args, **kwargs):
         """Web-facing API for opening book explorer (independent from engine book)."""
+        if self.shared and self.shared.get("opponents") and self.shared["opponents"].active:
+            raise tornado.web.HTTPError(403)
         action = self.get_argument("action", "get_book_moves")
 
         books = _web_book_choices()
@@ -2625,6 +2669,9 @@ class ChessBoardHandler(ServerRequestHandler):
 
     async def get(self):
         self.set_header("Cache-Control", "no-store")
+        if self.shared and self.shared.get("opponents") and self.shared["opponents"].active:
+            self.render("web/picoweb/templates/opponent.html")
+            return
         web_speech = True
         web_speech_fallback = True
         web_audio_backend = False
@@ -3178,6 +3225,7 @@ class WebServer:
         if "opponents" in shared:
             from opponent.socket import OpponentSocket
 
+            handlers.append((r"/opponent", OpponentControls, dict(shared=shared)))
             handlers.append((r"/api/v1/opponent", OpponentSocket, dict(session=shared["opponents"])))
         if UploadHandler is not None:
             handlers.extend(

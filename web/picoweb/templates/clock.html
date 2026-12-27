@@ -1374,7 +1374,11 @@
                     ? 'Hand & Brain'
                     : modeLabel(checkpointReturnMode);
 
-                _modeDefs.forEach(function(def) {
+                var modes = _modeDefs.slice();
+                if (window.externalOpponentEnabled && current === 'normal') {
+                    modes.push({icon:'🌍', label:'External', action:'mode-external', key:'external'});
+                }
+                modes.forEach(function(def) {
                     var isActive = def.key === 'handbrain'
                         ? hbActive
                         : (selectedMode === def.key);
@@ -4073,6 +4077,13 @@
                         close(); break; // TODO: open position editor
                     // ENGINE (handled by tile click → showEngine())
                     // MODE
+                    case 'mode-external':
+                        fetch('/opponent', {method:'POST', body:JSON.stringify({action:'enter'})})
+                            .then(function(response) {
+                                if (response.ok) window.location.reload();
+                                else alert('External mode unavailable. Finish the current move and use standard chess.');
+                            });
+                        break;
                     case 'mode-normal':
                     case 'mode-training':
                     case 'mode-brain':

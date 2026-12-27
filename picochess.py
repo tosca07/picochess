@@ -406,6 +406,9 @@ async def main() -> None:
         ids = [name.strip() for name in args.external_opponents.split(",") if name.strip()]
         opponents = await asyncio.to_thread(Session, ids, ".opponents")
         shared["opponents"] = opponents
+        shared["external_changed"] = lambda: EventHandler.write_to_clients(
+            {"event": "ExternalMode", "active": opponents.active}
+        )
         state.dgtmenu.opponents = opponents
         if opponents.active:
             state.interaction_mode = InteractionMode.EXTERNAL
