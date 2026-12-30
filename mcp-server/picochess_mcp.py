@@ -1481,7 +1481,7 @@ async def take_back(half_moves: int | None = None) -> dict[str, Any]:
         except ToolError as exc:
             done = f" after taking back {taken - 1} of {half_moves}" if taken > 1 else ""
             raise ToolError(
-                f"PicoChess did not take back the move{done}. It refuses takebacks with online engines, "
+                f"PicoChess did not take back the move{done}. It refuses takebacks during External games, "
                 "with retro engines in play mode, and when its takeback lock is on."
             ) from exc
 
