@@ -349,9 +349,8 @@ depth = 0
 #node = 0
 node = 0
 
-## Online decrement: In order to better "sync" picochess times with online server times you can subtract X seconds after
-## each own move from your remaining game time, default is 2s (try between 2 and 5s if out of sync with server times)
-#online-decrement = 2 
+## Deprecated legacy option; External opponents supply authoritative clocks.
+#online-decrement = 2
 
 ### =====================
 ### = PicoTutor Options =

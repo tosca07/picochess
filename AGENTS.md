@@ -786,7 +786,7 @@ the same code path.
 - In PONDER, `Position -> Side to move` and the quick switch-sides command
   change the current analysis position without clearing the checkpoint. They
   deliberately reset the current move stack and en-passant state.
-- Takeback is always allowed in PONDER. The normal MAME, online-engine, and
+- Takeback is always allowed in PONDER. The normal MAME, External-game, and
   takeback-lock restrictions apply to playing modes, not flexible analysis.
 
 ## Pending Moves During Engine Selection

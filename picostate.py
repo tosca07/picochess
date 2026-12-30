@@ -78,7 +78,6 @@ class PicochessState:
         self.fen_timer_running = False
         self.flag_flexible_ponder = False
         self.flag_last_engine_emu = False
-        self.flag_last_engine_online = False
         self.flag_last_engine_pgn = False
         self.flag_picotutor = True
         self.flag_pgn_game_over = False
@@ -106,7 +105,6 @@ class PicochessState:
         self.pgn_engine_result = "*"
         self.no_guess_black = 1
         self.no_guess_white = 1
-        self.online_decrement = 0
         self.pb_move = chess.Move.null()  # Best ponder move
         self.pgn_book_test = False
         self.pgn_replay_next_move_fen = ""
@@ -139,7 +137,6 @@ class PicochessState:
         self.kings_lifted_fen = ""  # game position from which both kings were lifted (next artwork view)
         self.reset_auto = False
         self.searchmoves = AlternativeMover()
-        self.seeking_flag = False
         self.set_location = ""
         self.start_time_cmove_done = 0.0
         self.take_back_locked = False
@@ -568,42 +565,6 @@ class PicochessState:
         condition2 = self.play_mode == PlayMode.USER_BLACK and self.game.turn == chess.WHITE
         return condition1 or condition2
 
-    async def set_online_tctrl(self, game_time, fischer_inc) -> None:
-        l_game_time = 0
-        l_fischer_inc = 0
-
-        logger.debug("molli online set_online_tctrl input %s %s", game_time, fischer_inc)
-        l_game_time = int(game_time)
-        l_fischer_inc = int(fischer_inc)
-        await self.stop_clock()
-        time_control = self.time_control
-        assert time_control is not None
-        time_control.stop_internal(log=False)
-
-        self.time_control = TimeControl()
-        tc_init = self.time_control.get_parameters()
-
-        if l_fischer_inc == 0:
-            tc_init["mode"] = TimeMode.BLITZ
-            tc_init["blitz"] = l_game_time
-            tc_init["fischer"] = 0
-        else:
-            tc_init["mode"] = TimeMode.FISCHER
-            tc_init["blitz"] = l_game_time
-            tc_init["fischer"] = l_fischer_inc
-
-        tc_init["blitz2"] = 0
-        tc_init["moves_to_go"] = 0
-
-        lt_white = l_game_time * 60 + l_fischer_inc
-        lt_black = l_game_time * 60 + l_fischer_inc
-        tc_init["internal_time"] = {chess.WHITE: lt_white, chess.BLACK: lt_black}
-
-        self.time_control = TimeControl(**tc_init)
-        text = self.dgttranslate.text("N00_oktime")
-        msg = Message.TIME_CONTROL(time_text=text, show_ok=True, tc_init=tc_init)
-        await DisplayMsg.show(msg)
-        self.stop_fen_timer()
 
     def check_game_state(self):
         """

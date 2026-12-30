@@ -273,15 +273,11 @@ def pgn_variation_review_points(game: chess.pgn.Game | None) -> list[dict]:
     return points
 
 
-# molli: support for player names from online game
 class ModeInfo:
-    online_mode = False
     pgn_mode = False
     emulation_mode = False
     opening_name = ""
     opening_eco = ""
-    online_opponent = ""
-    online_own_user = ""
     end_result = "*"
     book_in_use = ""
     retro_engine_features = " /"
@@ -326,16 +322,6 @@ class ModeInfo:
     def get_game_ending(cls):
         return ModeInfo.end_result
 
-    @classmethod
-    def set_online_mode(cls, mode):
-        ModeInfo.online_mode = mode
-        if mode:
-            ModeInfo.pgn_mode = False
-            ModeInfo.emulation_mode = False
-
-    @classmethod
-    def get_online_mode(cls):
-        return ModeInfo.online_mode
 
     @classmethod
     def set_clock_side(cls, side):
@@ -373,7 +359,6 @@ class ModeInfo:
     def set_emulation_mode(cls, mode):
         ModeInfo.emulation_mode = mode
         if mode:
-            ModeInfo.online_mode = False
             ModeInfo.pgn_mode = False
 
     @classmethod
@@ -384,28 +369,11 @@ class ModeInfo:
     def set_pgn_mode(cls, mode):
         ModeInfo.pgn_mode = mode
         if mode:
-            ModeInfo.online_mode = False
             ModeInfo.emulation_mode = False
 
     @classmethod
     def get_pgn_mode(cls):
         return ModeInfo.pgn_mode
-
-    @classmethod
-    def set_online_opponent(cls, name):
-        ModeInfo.online_opponent = cls._sanitize(name)
-
-    @classmethod
-    def get_online_opponent(cls):
-        return ModeInfo.online_opponent
-
-    @classmethod
-    def set_online_own_user(cls, name):
-        ModeInfo.online_own_user = cls._sanitize(name)
-
-    @classmethod
-    def get_online_own_user(cls):
-        return ModeInfo.online_own_user
 
 
 class Emailer(object):
@@ -626,10 +594,7 @@ class PgnDisplay(DisplayMsg):
         pgn_game = self._pgn_game_from_board(message.game)
 
         # Headers
-        if ModeInfo.get_online_mode():
-            pgn_game.headers["Event"] = "PicoChess" + self._sanitize(self.engine_name)
-        else:
-            pgn_game.headers["Event"] = "PicoChess Game"
+        pgn_game.headers["Event"] = "PicoChess Game"
 
         pgn_game.headers["Site"] = self.location
         pgn_game.headers["Date"] = datetime.date.today().strftime("%Y.%m.%d")
@@ -662,37 +627,6 @@ class PgnDisplay(DisplayMsg):
             pgn_game.headers["Black"] = self._sanitize(self.engine_match_remote_engine_name or "Remote")
             pgn_game.headers["WhiteElo"] = str(self.engine_elo)
             pgn_game.headers["BlackElo"] = str(self.engine_match_remote_engine_elo or "-")
-        elif ModeInfo.get_online_mode():
-            help1 = ModeInfo.get_online_opponent()
-            help2 = "(Opp.)"
-            logger.debug("Opp name %s", ModeInfo.get_online_opponent())
-            logger.debug("Own User %s", ModeInfo.get_online_opponent())
-            if help1[:5] == "Guest":
-                engine_name = "Opp.(Guest)"
-            else:
-                engine_name = ModeInfo.get_online_opponent()[:-1] + help2
-
-            help = ModeInfo.get_online_own_user()
-            if help[:5] == "Guest":
-                help2 = self.user_name
-                user_name = help2 + "(Guest)"
-            else:
-                help2 = "(" + self.user_name + ")"
-                user_name = ModeInfo.get_online_own_user()[:-1] + help2
-                user_name.replace("\n", "")
-                user_name = str(user_name)
-
-            logger.debug("Play Mode %s", message.play_mode)
-            if message.play_mode == PlayMode.USER_WHITE:
-                pgn_game.headers["White"] = self._sanitize(user_name)
-                pgn_game.headers["Black"] = self._sanitize(engine_name)
-                pgn_game.headers["WhiteElo"] = str(self.user_elo)
-                pgn_game.headers["BlackElo"] = str(comp_elo)
-            if message.play_mode == PlayMode.USER_BLACK:
-                pgn_game.headers["White"] = self._sanitize(engine_name)
-                pgn_game.headers["Black"] = self._sanitize(user_name)
-                pgn_game.headers["WhiteElo"] = str(comp_elo)
-                pgn_game.headers["BlackElo"] = str(self.user_elo)
         else:
             if message.play_mode == PlayMode.USER_WHITE:
                 pgn_game.headers["White"] = self._sanitize(self.user_name)

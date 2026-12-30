@@ -459,7 +459,7 @@ class Configuration:
             "--online-decrement",
             type=float,
             default=2.0,
-            help="Seconds to be subtracted after each own online move in order to sync with server times",
+            help="Deprecated legacy configuration option; ignored with External opponents",
         )
         self.parser.add_argument(
             "-board",

@@ -150,7 +150,7 @@ def user_move_pre_search_messages(
 
 def should_block_takeback(
     take_back_locked: bool,
-    online_mode: bool,
+    external_mode: bool,
     emulation_mode: bool,
     automatic_takeback: bool,
     ponder_mode: bool = False,
@@ -160,7 +160,7 @@ def should_block_takeback(
         return False
     return bool(
         take_back_locked
-        or online_mode
+        or external_mode
         or (emulation_mode and not automatic_takeback)
     )
 

@@ -131,11 +131,6 @@ async def main() -> None:
     AsyncIOMainLoop().install()
     main_loop = asyncio.get_event_loop()
 
-    own_user = ""
-    opp_user = ""
-    game_time = 0
-    fischer_inc = 0
-    login = ""
 
     config = Configuration()
     args, unknown = config._args, config.unknown
@@ -295,7 +290,6 @@ async def main() -> None:
     state.flag_flexible_ponder = args.flexible_analysis
     state.flag_premove = args.premove
     state.set_location = args.location
-    state.online_decrement = args.online_decrement
     await asyncio.to_thread(state.dgtmenu._set_volume_voice, state.dgtmenu.get_voice_volume())
 
     dgtdispatcher = Dispatcher(state.dgtmenu, main_loop)
@@ -540,11 +534,6 @@ async def main() -> None:
     #################################################
 
     my_main = MainLoop(
-        own_user,
-        opp_user,
-        game_time,
-        fischer_inc,
-        login,
         state,
         my_pgn_display,
         pico_talker,

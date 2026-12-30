@@ -182,9 +182,6 @@ ENGINE_SEARCH_CANCEL_TIMEOUT = 1.0
 ENGINE_SHUTDOWN_IDLE_TIMEOUT = 3.0
 
 
-ONLINE_PREFIX = "Online"
-
-
 def track_event_task(task: asyncio.Task, event_tasks: set[asyncio.Task]) -> None:
     """Keep an event-handler task alive and consume its result when it finishes."""
     event_tasks.add(task)
@@ -209,9 +206,9 @@ async def process_queued_event(event, handler, queue: asyncio.Queue) -> None:
         queue.task_done()
 
 
-def should_report_local_timeout(online_mode: bool, already_reported: bool = False) -> bool:
+def should_report_local_timeout(external_mode: bool, already_reported: bool = False) -> bool:
     """Report the first local flag fall for a game; online servers own their timeout policy."""
-    return not online_mode and not already_reported
+    return not external_mode and not already_reported
 
 
 def configured_interaction_mode(requested_mode: Mode, remote_picochess_url: str) -> Mode:
@@ -229,65 +226,6 @@ def log_pgn(state: PicochessState):
     logger.debug("molli pgn: max_guess_black: %s", state.max_guess_black)
     logger.debug("molli pgn: no_guess_white: %s", state.no_guess_white)
     logger.debug("molli pgn: no_guess_black: %s", state.no_guess_black)
-
-
-def read_online_result():
-    result_line = ""
-    winner = ""
-
-    try:
-        with open("online_game.txt", "r", encoding="utf-8") as log_u:
-            lines = log_u.readlines()
-            for i, line in enumerate(lines, start=1):
-                if i == 9:
-                    result_line = line[12:].strip()
-                elif i == 10:
-                    winner = line[7:].strip()
-    except FileNotFoundError:
-        logger.error("Could not read online game file: file not found")
-    except OSError as e:
-        logger.error("Could not read online game file: %s", e)
-
-    return (str(result_line), str(winner))
-
-
-def read_online_user_info() -> tuple[str, str, str, str, int, int]:
-    own_user, opp_user = "unknown", "unknown"
-    login, own_color = "failed", ""
-    game_time, fischer_inc = 0, 0
-
-    try:
-        with open("online_game.txt", "r", encoding="utf-8") as log_u:
-            for line in log_u:
-                if "=" not in line:
-                    continue
-                key, value = line.strip().split("=", 1)
-
-                if key == "LOGIN":
-                    login = value
-                elif key == "COLOR":
-                    own_color = value
-                elif key == "OWN_USER":
-                    own_user = value
-                elif key == "OPPONENT_USER":
-                    opp_user = value
-                elif key == "GAME_TIME":
-                    try:
-                        game_time = int(value)
-                    except ValueError:
-                        logger.warning("Invalid GAME_TIME value: %s", value)
-                elif key == "FISCHER_INC":
-                    try:
-                        fischer_inc = int(value)
-                    except ValueError:
-                        logger.warning("Invalid FISCHER_INC value: %s", value)
-    except FileNotFoundError:
-        logger.warning("Online game file not found")
-    except Exception as e:
-        logger.error("Error reading online game file: %s", e)
-
-    logger.debug("online game_time %s fischer_inc: %s", game_time, fischer_inc)
-    return login, own_color, own_user, opp_user, game_time, fischer_inc
 
 
 def mame_history_snapshot_pgn(game_or_board, headers: dict | None = None) -> str:
@@ -340,11 +278,6 @@ class MainLoop:
 
     def __init__(
         self,
-        own_user,
-        opp_user,
-        game_time,
-        fischer_inc,
-        login,
         state: PicochessState,
         pgn_display: PgnDisplay,
         pico_talker: PicoTalkerDisplay,
@@ -360,11 +293,6 @@ class MainLoop:
     ):
         self.loop = loop
         self._task = None  # placeholder for message consumer task
-        self.own_user = own_user
-        self.opp_user = opp_user
-        self.game_time = game_time
-        self.fischer_inc = fischer_inc
-        self.login = login
         self.state = state
         self.pgn_display = pgn_display
         self.engine: UciEngine | None = None
@@ -669,12 +597,7 @@ class MainLoop:
         else:
             ModeInfo.set_pgn_mode(mode=False)
 
-        if self.online_mode():
-            ModeInfo.set_online_mode(mode=True)
-            await self.set_wait_state(self.state.new_game_msg(newgame=True))
-        else:
-            ModeInfo.set_online_mode(mode=False)
-            await self.engine.newgame(self.state.engine_board_copy())
+        await self.engine.newgame(self.state.engine_board_copy())
         # Engine setup is complete: allow its analysis on the user's turn, as after an
         # engine change (cold start is always Mode.NORMAL, so no pondering).
         self.engine.set_mode(ponder=False)
@@ -795,7 +718,7 @@ class MainLoop:
 
     async def _cache_engine_abort_result(self):
         """Ensure the fallback result for a missing engine move is cached."""
-        if self.pgn_mode() or self.online_mode():
+        if self.pgn_mode():
             return
         if self.state.pending_engine_result is None:
             # For any engine that produces bestmove 0000 or an illegal move we always
@@ -813,13 +736,13 @@ class MainLoop:
         The engine still runs, so the isready ping in handle_bestmove_0000() would take
         a missing move for a resignation. Recover as from a failed engine instead: the
         game stays open, the user's move is taken back and the engine is reopened.
-        PGN replay and online games keep their own handling of a missing move.
+        PGN replay keeps its own handling of a missing move.
         """
         logger.error("engine sent an illegal or unreadable bestmove: %s", error)
         if self.state.ignore_next_engine_move:
             self.state.ignore_next_engine_move = False  # make sure we handle next move
             logger.debug("ignored engine error - takeback or state change forced move")
-        elif self.pgn_mode() or self.online_mode():
+        elif self.pgn_mode():
             await Observable.fire(
                 Event.BEST_MOVE(
                     move=None,
@@ -927,11 +850,10 @@ class MainLoop:
             else:
                 book_lookup_board = self.state.game.copy(stack=False)
             book_res = self.state.searchmoves.book(self.bookreader, book_lookup_board)
-        if (book_res and not self.emulation_mode() and not self.online_mode() and not self.pgn_mode()) or (
+        if (book_res and not self.emulation_mode() and not self.pgn_mode()) or (
             book_res and (self.pgn_mode() and self.state.pgn_book_test)
         ):
-            if not self.online_mode() or self.state.game.fullmove_number > 1:
-                await self.state.start_clock()
+            await self.state.start_clock()
             if search_revision != self.state.engine_search_revision:
                 logger.info("skipping superseded book search revision %s", search_revision)
                 return
@@ -958,9 +880,8 @@ class MainLoop:
                 return
             engine = self._require_engine()
             time_control = self._require_time_control()
-            if not self.online_mode() or self.state.game.fullmove_number > 1:
-                # The engine's clock runs from here: send go() without waiting for the clock to settle.
-                await self.state.start_clock(settle=False)
+            # The engine's clock runs from here: send go() without waiting for the clock to settle.
+            await self.state.start_clock(settle=False)
             if search_revision != self.state.engine_search_revision:
                 logger.info("skipping superseded engine search revision %s", search_revision)
                 return
@@ -1697,7 +1618,7 @@ class MainLoop:
         # issue #61 - pgn_mode shall not prevent picotutor
         if (
             self.state.flag_picotutor
-            and not self.online_mode()
+
             and (
                 self.state.dgtmenu.get_picowatcher()
                 or (self.state.dgtmenu.get_picocoach() != PicoCoach.COACH_OFF)
@@ -1711,14 +1632,6 @@ class MainLoop:
 
         return enabled
 
-    def online_mode(self):
-        online = False
-        if len(self.engine.get_name()) >= 6:
-            if self.engine.get_name()[0:6] == ONLINE_PREFIX:
-                online = True
-            else:
-                online = False
-        return online
 
     def _init_variant_from_engine(self):
         """Initialize variant state from engine settings."""
@@ -2035,58 +1948,6 @@ class MainLoop:
             await self.state.start_clock()
             self.state.legal_fens = compute_legal_fens(self.state.game, self.state.get_variant_board())
 
-    async def switch_online(self):
-        color = ""
-        if self.online_mode():
-            login, own_color, own_user, opp_user, game_time, fischer_inc = read_online_user_info()
-            logger.debug("molli own_color in switch_online [%s]", own_color)
-            logger.debug("molli self.own_user in switch_online [%s]", own_user)
-            logger.debug("molli self.opp_user in switch_online [%s]", opp_user)
-            logger.debug("molli game_time in switch_online [%s]", game_time)
-            logger.debug("molli fischer_inc in switch_online [%s]", fischer_inc)
-
-            ModeInfo.set_online_mode(mode=True)
-            ModeInfo.set_online_own_user(name=own_user)
-            ModeInfo.set_online_opponent(name=opp_user)
-
-            if len(own_color) > 1:
-                color = own_color[2]
-            else:
-                color = own_color
-
-            logger.debug("molli switch_online start timecontrol")
-            await self.state.set_online_tctrl(game_time, fischer_inc)
-            self.state.time_control.reset_start_time()
-
-            logger.debug("molli switch_online new_color: %s", color)
-            if (
-                (color == "b" or color == "B")
-                and self.state.game.turn == chess.WHITE
-                and self.state.play_mode == PlayMode.USER_WHITE
-                and self.state.done_move == chess.Move.null()
-            ):
-                # switch to black color for user and send a 'go' to the engine
-                self.state.play_mode = PlayMode.USER_BLACK
-                text = self.state.play_mode.value  # type: str
-                msg = Message.PLAY_MODE(
-                    play_mode=self.state.play_mode, play_mode_text=self.state.dgttranslate.text(text)
-                )
-
-                await self.stop_search_and_clock()
-
-                self.state.last_legal_fens = []
-                self.state.legal_fens_after_cmove = []
-                self.state.legal_fens = []
-
-                await self.think(msg)
-
-        else:
-            ModeInfo.set_online_mode(mode=False)
-
-        if self.pgn_mode():
-            ModeInfo.set_pgn_mode(mode=True)
-        else:
-            ModeInfo.set_pgn_mode(mode=False)
 
     async def _retry_early_user_fen(self):
         """Process again a user move that arrived during engine-move completion.
@@ -2281,7 +2142,7 @@ class MainLoop:
             self.state.interaction_mode not in (Mode.NORMAL, Mode.BRAIN, Mode.TRAINING, Mode.REMOTE)
             or not should_block_takeback(
                 take_back_locked=self.state.take_back_locked,
-                online_mode=self.online_mode(),
+                external_mode=self.state.interaction_mode == Mode.EXTERNAL,
                 emulation_mode=self.emulation_mode(),
                 automatic_takeback=self.state.automatic_takeback,
             )
@@ -2452,7 +2313,7 @@ class MainLoop:
             and fen != self.state.done_computer_fen
             and self.state.done_computer_fen
             and self.state.interaction_mode in (Mode.NORMAL, Mode.BRAIN)
-            and not self.online_mode()
+
             and not self.emulation_mode()
             and not self.pgn_mode()
             and self.state.dgtmenu.get_game_altmove()
@@ -2501,9 +2362,6 @@ class MainLoop:
                 await self.update_elo(game_end.result)
                 self.state.legal_fens = []
                 self.state.legal_fens_after_cmove = []
-                if self.online_mode():
-                    await self.stop_search_and_clock()
-                    self.state.stop_fen_timer()
                 await self.stop_search_and_clock()
                 await self._show_game_end(game_end, game_generation)
             else:
@@ -2611,8 +2469,8 @@ class MainLoop:
                 except RelayError as exc:
                     await Observable.fire(Event.ENGINE_MATCH_STOP(reason=str(exc)))
 
-            if self.online_mode() or self.emulation_mode():
-                # for online or emulation engine the user time alraedy runs with move announcement
+            if self.emulation_mode():
+                # for emulation engine the user time alraedy runs with move announcement
                 # => subtract time between announcement and execution
                 end_time_cmove_done = time.time()
                 cmove_time = math.floor(end_time_cmove_done - self.state.start_time_cmove_done)
@@ -2629,9 +2487,6 @@ class MainLoop:
                 await self.update_elo(game_end.result)
                 self.state.legal_fens = []
                 self.state.legal_fens_after_cmove = []
-                if self.online_mode():
-                    await self.stop_search_and_clock()
-                    self.state.stop_fen_timer()
                 await self.stop_search_and_clock()
                 if not self.pgn_mode():
                     await self._show_game_end(game_end, game_generation)
@@ -2663,11 +2518,7 @@ class MainLoop:
                     await DisplayMsg.show(opening_message)
                     await asyncio.sleep(0.7)
 
-                if not self.online_mode() or self.state.game.fullmove_number > 1:
-                    await self.state.start_clock()
-                else:
-                    await DisplayMsg.show(Message.EXIT_MENU())  # show clock
-                    end_time_cmove_done = 0
+                await self.state.start_clock()
 
                 self.state.legal_fens = compute_legal_fens(self.state.game, self.state.get_variant_board())
                 await self._retry_early_user_fen()
@@ -2751,7 +2602,7 @@ class MainLoop:
         else:
             if should_block_takeback(
                 take_back_locked=self.state.take_back_locked,
-                online_mode=self.online_mode(),
+                external_mode=self.state.interaction_mode == Mode.EXTERNAL,
                 emulation_mode=self.emulation_mode(),
                 automatic_takeback=self.state.automatic_takeback,
                 ponder_mode=self.state.interaction_mode == Mode.PONDER,
@@ -3133,12 +2984,6 @@ class MainLoop:
                             time1=time_control.game_time,
                             time2=time_control.game_time2,
                         )
-                    if self.online_mode():
-                        # molli for online pseudo time sync
-                        if self.state.online_decrement > 0:
-                            time_control.sub_online_time(
-                                self.state.game.turn, self.state.online_decrement
-                            )
 
                 # Remember game_before user move for picotutor thread and for
                 # sending USER_MOVE_DONE below. Tutor feedback needs the
@@ -3270,16 +3115,8 @@ class MainLoop:
                     if self.state.interaction_mode == Mode.ENGINE_MATCH:
                         logger.info("REMOTE match completed at peer terminal position")
                     await self.update_elo(game_end.result)
-                    # molli: for online/emulation mode we have to publish this move as well to the engine
-                    if self.online_mode():
-                        logger.info("starting think()")
-                        await self._deliver_picotutor_messages(
-                            pending_picotutor_msgs, user_move_owner
-                        )
-                        await self._think_after_current_user_move(
-                            move, user_move_fen, user_move_revision, msg
-                        )
-                    elif self.emulation_mode():
+                    # molli: for emulation mode we have to publish this move as well to the engine
+                    if self.emulation_mode():
                         if self.engine is not None and user_move_task_matches_position(
                             *user_move_owner,
                             self.state.game,
@@ -4410,7 +4247,6 @@ class MainLoop:
                 and (game_fen == chess.STARTING_BOARD_FEN or (self.state.variant == "racingkings" and game_fen == RK_STARTING_BOARD_FEN))
                 and self.state.flag_startup
                 and self.state.dgtmenu.get_game_contlast()
-                and not self.online_mode()
                 and not self.pgn_mode()
                 and not self.emulation_mode()
             ):
@@ -4480,20 +4316,6 @@ class MainLoop:
                     logger.debug("REMOTE incorrect eboard position after 4s fen=%s", self.state.error_fen)
                 else:
                     logger.info("wrong fen %s for 4 secs", self.state.error_fen)
-                if self.online_mode():
-                    # show computer opponents move again
-                    if self.state.seeking_flag:
-                        await DisplayMsg.show(Message.SEEKING())
-                    elif self.state.best_move_displayed:
-                        await DisplayMsg.show(
-                            Message.COMPUTER_MOVE(
-                                move=self.state.done_move,
-                                ponder=False,
-                                game=self.state.game_copy(),
-                                wait=False,
-                                is_user_move=False,
-                            )
-                        )
                 fen_res = ""
                 internal_fen = self.state.get_board_fen()
                 external_fen = self.state.error_fen
@@ -4561,8 +4383,7 @@ class MainLoop:
                     # show incorrect square(s) and piece to put or be removed
                 elif self.state.position_mode and fen_res:
                     self.state.delay_fen_error = 1
-                    if not self.online_mode():
-                        await self.state.stop_clock()
+                    await self.state.stop_clock()
                     msg = Message.POSITION_FAIL(fen_result=fen_res)
                     await DisplayMsg.show(msg)
                     await asyncio.sleep(1)
@@ -5152,7 +4973,7 @@ class MainLoop:
                 await self.analyse(triggered_by_timer=True)
 
     def _can_run_user_clock_after_board_reconnect(self) -> bool:
-        if self.board_type == dgt.util.EBoard.NOEBOARD or self.online_mode():
+        if self.board_type == dgt.util.EBoard.NOEBOARD:
             return False
         if self.state.interaction_mode not in (
             Mode.NORMAL,
@@ -5564,7 +5385,7 @@ class MainLoop:
                 and self.state.interaction_mode in (Mode.NORMAL, Mode.BRAIN, Mode.TRAINING)
                 and self.state.done_computer_fen
                 and self.board_type != dgt.util.EBoard.NOEBOARD
-                and not (self.online_mode() or self.pgn_mode() or self.remote_engine_mode())
+                and not (self.pgn_mode() or self.remote_engine_mode())
             ):
                 pending_move_game = (self.state.game_generation, self.state.variant)
             old_options = self.engine.get_pgn_options()
@@ -5689,78 +5510,7 @@ class MainLoop:
                 self.shared.pop("headers", None)
 
             continue_pending_game = False
-            if self.online_mode():
-                await self.state.stop_clock()
-                await DisplayMsg.show(Message.ONLINE_LOGIN())
-                # check if login successful (correct server & correct user)
-                (
-                    self.login,
-                    own_color,
-                    self.own_user,
-                    self.opp_user,
-                    self.game_time,
-                    self.fischer_inc,
-                ) = read_online_user_info()
-                logger.debug("molli online login: %s", self.login)
-
-                if "ok" not in self.login:
-                    # server connection failed: check settings!
-                    await DisplayMsg.show(Message.ONLINE_FAILED())
-                    await asyncio.sleep(3)
-                    engine_fallback = True
-                    failed_online_file = self.state.engine_file
-                    fallback_engine = EngineProvider.resolve_fallback_engine(
-                        failed_file=failed_online_file,
-                        preferred_file=str(local_default_engine_path()),
-                    )
-                    if fallback_engine is None:
-                        logger.error("online login failed and no alternative installed engine is available")
-                        await self.engine.quit()
-                        await DisplayMsg.show(Message.ENGINE_FAIL())
-                        await asyncio.sleep(3)
-                        sys.exit(-1)
-
-                    fallback_file = fallback_engine["file"]
-                    fallback_is_previous = EngineProvider.engine_matches(fallback_file, old_file)
-                    event.options = old_options if fallback_is_previous else dict()
-                    if not fallback_is_previous:
-                        self.state.old_engine_level = ""
-                    logger.warning(
-                        "online login failed for %s; falling back to installed engine %s",
-                        failed_online_file,
-                        fallback_file,
-                    )
-                    await self.engine.quit()
-                    self.state.engine_file = fallback_file
-                    self.state.artwork_in_use = False
-                    old_file = fallback_file
-
-                    uci_shell = self.uci_remote_shell if self.remote_engine_mode() and self.uci_remote_shell else self.uci_local_shell
-
-                    self.engine = UciEngine(
-                        file=old_file,
-                        uci_shell=uci_shell,
-                        mame_par=self.calc_engine_mame_par(),
-                        loop=self.loop,
-                    )
-                    await self.engine.open_engine()
-                    if not self.engine.loaded_ok():
-                        # Help - old engine failed to restart. There is no engine
-                        logger.error("no engines started")
-                        await DisplayMsg.show(Message.ENGINE_FAIL())
-                        await asyncio.sleep(3)
-                        sys.exit(-1)
-                    startup_ok = await self.engine.startup(event.options, self.state.rating)
-                    if not startup_ok:
-                        logger.error("engine options missing; no engines started")
-                        await DisplayMsg.show(Message.ENGINE_FAIL())
-                        await asyncio.sleep(3)
-                        sys.exit(-1)
-                    self._init_variant_from_engine()
-                    ModeInfo.set_retro_features(self.engine.get_mame_capabilities().retro_info())
-                else:
-                    await asyncio.sleep(2)
-            elif self.emulation_mode() or self.pgn_mode():
+            if self.emulation_mode() or self.pgn_mode():
                 # molli for emulation engines we have to reset to starting position
                 await self.stop_search_and_clock()
                 game_fen = self.state.game.board_fen()
@@ -5877,13 +5627,8 @@ class MainLoop:
             if continue_pending_game and self.state.done_computer_fen:
                 await DisplayMsg.show(Message.EXIT_MENU(restore_pending_move=True))
             # here dont care if engine supports pondering, cause Mode.NORMAL from startup
-            if (
-                not self.remote_engine_mode()
-                and not self.online_mode()
-                and not self.pgn_mode()
-                and not engine_fallback
-            ):
-                # dont write engine(_level) if remote/online engine or engine failure
+            if not self.remote_engine_mode() and not self.pgn_mode() and not engine_fallback:
+                # dont write engine(_level) if remote engine or engine failure
                 write_picochess_ini("engine", event.eng["file"])
                 write_picochess_ini("engine-level", self.state.engine_level)
 
@@ -5903,7 +5648,7 @@ class MainLoop:
                 if (
                     (self.state.flag_last_engine_pgn or self.state.flag_last_engine_emu)
                     and self.state.tc_init_last is not None
-                    and not self.online_mode()
+
                     and not self.emulation_mode()
                     and not self.pgn_mode()
                 ):
@@ -5946,19 +5691,6 @@ class MainLoop:
                     await DisplayMsg.show(msg)
                     await asyncio.sleep(1)
 
-            if self.online_mode():
-                ModeInfo.set_online_mode(mode=True)
-                logger.debug("online game fen: %s", self.state.game.fen())
-                _start_fen = RK_STARTING_BOARD_FEN if self.state.variant == "racingkings" else chess.STARTING_BOARD_FEN
-                if (not self.state.flag_last_engine_online) or (
-                    self.state.game.board_fen() == _start_fen
-                ):
-                    pos960 = 518
-                    await Observable.fire(Event.NEW_GAME(pos960=pos960))
-                self.state.flag_last_engine_online = True
-            else:
-                self.state.flag_last_engine_online = False
-                ModeInfo.set_online_mode(mode=False)
 
             if self.pgn_mode():
                 ModeInfo.set_pgn_mode(mode=True)
@@ -6276,13 +6008,6 @@ class MainLoop:
                     except Exception as exc:
                         logger.warning("engine.send() failed during new game setup: %s", exc)
 
-                if self.online_mode():
-                    await DisplayMsg.show(Message.SEEKING())
-                    self.state.seeking_flag = True
-                    self.state.stop_fen_timer()
-                    ModeInfo.set_online_mode(mode=True)
-                else:
-                    ModeInfo.set_online_mode(mode=False)
 
                 if self.pgn_mode():
                     self._advance_pgn_engine_game()
@@ -6301,29 +6026,6 @@ class MainLoop:
                     await self.state.picotutor.set_analysis_enabled(self.tutor_analysis_enabled_for_current_mode())
                 await self.update_elo_display()
 
-                if self.online_mode():
-                    await asyncio.sleep(0.5)
-                    (
-                        self.login,
-                        own_color,
-                        self.own_user,
-                        self.opp_user,
-                        self.game_time,
-                        self.fischer_inc,
-                    ) = read_online_user_info()
-                    if "no_user" in self.own_user and not self.login == "ok":
-                        # user login failed check login settings!!!
-                        await DisplayMsg.show(Message.ONLINE_USER_FAILED())
-                        await asyncio.sleep(3)
-                    elif "no_player" in self.opp_user:
-                        # no opponent found start new game or engine again!!!
-                        await DisplayMsg.show(Message.ONLINE_NO_OPPONENT())
-                        await asyncio.sleep(3)
-                    else:
-                        await DisplayMsg.show(Message.ONLINE_NAMES(own_user=self.own_user, opp_user=self.opp_user))
-                        await asyncio.sleep(3)
-                    self.state.seeking_flag = False
-                    self.state.best_move_displayed = None
 
                 self.state.legal_fens = compute_legal_fens(self.state.game, self.state.get_variant_board())
                 self.state.last_legal_fens = []
@@ -6342,8 +6044,7 @@ class MainLoop:
                     self.state.interaction_mode = Mode.NORMAL  # switch to NORMAL plyaing mode
                     await self.engine_mode()  # see INTERACTION_MODE handling
                 await self.set_wait_state(self.state.new_game_msg(newgame=newgame))
-                if "no_player" not in self.opp_user and "no_user" not in self.own_user:
-                    await self.switch_online()
+                ModeInfo.set_pgn_mode(mode=self.pgn_mode())
                 if self.picotutor_mode():
                     await self.state.picotutor.newgame()
                     if not self.state.flag_startup:
@@ -6356,96 +6057,24 @@ class MainLoop:
                                 chess.WHITE, self.pgn_mode() or not self.eng_plays()
                             )
             else:
-                if self.online_mode():
-                    logger.debug("starting a new game with code: %s", event.pos960)
-                    uci960 = event.pos960 != 518
-                    await self.state.stop_clock()
-
-                    self.state.game.turn = chess.WHITE
-
-                    if uci960:
-                        self.state.game.set_chess960_pos(event.pos960)
-
-                    if self.state.play_mode != PlayMode.USER_WHITE:
-                        self.state.play_mode = PlayMode.USER_WHITE
-                        msg = Message.PLAY_MODE(
-                            play_mode=self.state.play_mode,
-                            play_mode_text=self.state.dgttranslate.text(str(self.state.play_mode.value)),
-                        )
-                        await DisplayMsg.show(msg)
-
-                    # see setup_position
-                    await self.stop_search_and_clock()
-                    self.state.stop_fen_timer()
-
-                    if self.engine.has_chess960():
-                        self.engine.option("UCI_Chess960", uci960)
-                        await self.engine.send()
-
-                    self.state.time_control.reset()
-                    self.state.searchmoves.reset()
-
-                    await DisplayMsg.show(Message.SEEKING())
-                    self.state.seeking_flag = True
-
-                    await self.engine.newgame(self.state.engine_board_copy())
-
-                    (
-                        self.login,
-                        own_color,
-                        self.own_user,
-                        self.opp_user,
-                        self.game_time,
-                        self.fischer_inc,
-                    ) = read_online_user_info()
-                    if "no_user" in self.own_user:
-                        # user login failed check login settings!!!
-                        await DisplayMsg.show(Message.ONLINE_USER_FAILED())
-                        await asyncio.sleep(3)
-                    elif "no_player" in self.opp_user:
-                        # no opponent found start new game & search!!!
-                        await DisplayMsg.show(Message.ONLINE_NO_OPPONENT())
-                        await asyncio.sleep(3)
-                    else:
-                        await DisplayMsg.show(Message.ONLINE_NAMES(own_user=self.own_user, opp_user=self.opp_user))
-                        await asyncio.sleep(1)
-                    self.state.best_sent_depth.reset()
-                    self.state.seeking_flag = False
-                    self.state.best_move_displayed = None
+                logger.debug("no need to start a new game")
+                if self.pgn_mode():
                     self.state.takeback_active = False
                     self.state.automatic_takeback = False
-                    self.state.done_computer_fen = None
-                    self.state.done_move = self.state.pb_move = chess.Move.null()
-                    self.state.legal_fens = compute_legal_fens(self.state.game, self.state.get_variant_board())
-                    self.state.last_legal_fens = []
-                    self.state.legal_fens_after_cmove = []
-                    self.state.game_declared = False
-                    if self.state.picotutor is not None:
-                        await self.state.picotutor.set_analysis_enabled(self.tutor_analysis_enabled_for_current_mode())
-                    await self.set_wait_state(
-                        self.state.new_game_msg(newgame=newgame),
-                    )
-                    if "no_player" not in self.opp_user and "no_user" not in self.own_user:
-                        await self.switch_online()
-                else:
-                    logger.debug("no need to start a new game")
-                    if self.pgn_mode():
-                        self.state.takeback_active = False
-                        self.state.automatic_takeback = False
-                        headers = self.shared.get("headers", {}) or {}
-                        pgn_fen = headers.get("FEN", "")
-                        pgn_problem = headers.get("Problem", "")
-                        if "mate in" in pgn_problem or "Mate in" in pgn_problem or pgn_fen != "":
-                            await self.set_fen_from_pgn(pgn_fen)
-                            await self.set_wait_state(
-                                self.state.new_game_msg(newgame=newgame),
-                            )
-                        else:
-                            await DisplayMsg.show(
-                                self.state.new_game_msg(newgame=newgame)
-                            )
+                    headers = self.shared.get("headers", {}) or {}
+                    pgn_fen = headers.get("FEN", "")
+                    pgn_problem = headers.get("Problem", "")
+                    if "mate in" in pgn_problem or "Mate in" in pgn_problem or pgn_fen != "":
+                        await self.set_fen_from_pgn(pgn_fen)
+                        await self.set_wait_state(
+                            self.state.new_game_msg(newgame=newgame),
+                        )
                     else:
-                        await DisplayMsg.show(self.state.new_game_msg(newgame=newgame))
+                        await DisplayMsg.show(
+                            self.state.new_game_msg(newgame=newgame)
+                        )
+                else:
+                    await DisplayMsg.show(self.state.new_game_msg(newgame=newgame))
 
             if self.picotutor_mode():
                 await self.state.picotutor.newgame()
@@ -6459,7 +6088,7 @@ class MainLoop:
                             chess.WHITE, self.pgn_mode() or not self.eng_plays()
                         )
 
-            if self.state.interaction_mode != Mode.REMOTE and not self.online_mode():
+            if self.state.interaction_mode != Mode.REMOTE:
                 if self.state.dgtmenu.get_enginename():
                     await asyncio.sleep(0.7)  # give time for ABORT message
                     msg = Message.ENGINE_NAME(engine_name=self.state.engine_text)
@@ -6953,195 +6582,43 @@ class MainLoop:
                         return
                     self.state.best_move_posted = True
                     # @todo 8/8/R6P/1R6/7k/2B2K1p/8/8 and sliding Ra6 over a5 to a4 - handle this in correct way!!
-                    if self.state.game.is_game_over() and not self.online_mode():
+                    if self.state.game.is_game_over():
                         logger.warning(
                             "illegal move on game_end - sliding? move: %s fen: %s",
                             event.move,
                             self.state.game.fen(),
                         )
-                    elif event.move is None:  # online game aborted or pgn move wrong or end of pgn game
+                    elif event.move is None:  # PGN move wrong or end of PGN game
                         self.state.game_declared = True
                         self.state.stop_fen_timer()
                         self.state.legal_fens_after_cmove = []
                         game_msg = self.state.game.copy()
                         self.game_end_event()
-                        if self.online_mode():
-                            winner = ""
-                            result_str = ""
-                            await asyncio.sleep(0.5)
-                            result_str, winner = read_online_result()
-                            logger.debug("molli result_str:%s", result_str)
-                            logger.debug("molli winner:%s", winner)
-                            gameresult_tmp: GameResult | None = None
-                            gameresult_tmp2: GameResult | None = None
-
-                            if "Checkmate" in result_str or "checkmate" in result_str or "mate" in result_str:
-                                gameresult_tmp = GameResult.MATE
-                            elif "Game abort" in result_str or "timeout" in result_str:
-                                if winner:
-                                    if "white" in winner:
-                                        gameresult_tmp = GameResult.ABORT
-                                        gameresult_tmp2 = GameResult.WIN_WHITE
-                                    else:
-                                        gameresult_tmp = GameResult.ABORT
-                                        gameresult_tmp2 = GameResult.WIN_BLACK
-                                else:
-                                    gameresult_tmp = GameResult.ABORT
-                            elif result_str == "Draw" or result_str == "draw":
-                                gameresult_tmp = GameResult.DRAW
-                            elif "Out of time: White wins" in result_str:
-                                gameresult_tmp = GameResult.OUT_OF_TIME
-                                gameresult_tmp2 = GameResult.WIN_WHITE
-                            elif "Out of time: Black wins" in result_str:
-                                gameresult_tmp = GameResult.OUT_OF_TIME
-                                gameresult_tmp2 = GameResult.WIN_BLACK
-                            elif "Out of time" in result_str or "outoftime" in result_str:
-                                if winner:
-                                    if "white" in winner:
-                                        gameresult_tmp = GameResult.OUT_OF_TIME
-                                        gameresult_tmp2 = GameResult.WIN_WHITE
-                                    else:
-                                        gameresult_tmp = GameResult.OUT_OF_TIME
-                                        gameresult_tmp2 = GameResult.WIN_BLACK
-                                else:
-                                    gameresult_tmp = GameResult.OUT_OF_TIME
-                            elif "White wins" in result_str:
-                                gameresult_tmp = GameResult.ABORT
-                                gameresult_tmp2 = GameResult.WIN_WHITE
-                            elif "Black wins" in result_str:
-                                gameresult_tmp = GameResult.ABORT
-                                gameresult_tmp2 = GameResult.WIN_BLACK
-                            elif "OPP. resigns" in result_str or "resign" in result_str or "abort" in result_str:
-                                gameresult_tmp = GameResult.ABORT
-                                logger.debug("molli resign handling")
-                                if winner == "":
-                                    logger.debug("molli winner not set")
-                                    if self.state.play_mode == PlayMode.USER_BLACK:
-                                        gameresult_tmp2 = GameResult.WIN_BLACK
-                                    else:
-                                        gameresult_tmp2 = GameResult.WIN_WHITE
-                                else:
-                                    logger.debug("molli winner %s", winner)
-                                    if "white" in winner:
-                                        gameresult_tmp2 = GameResult.WIN_WHITE
-                                    else:
-                                        gameresult_tmp2 = GameResult.WIN_BLACK
-
-                            else:
-                                logger.debug("molli unknown result")
-                                gameresult_tmp = GameResult.ABORT
-
-                            logger.debug("molli result_tmp:%s", gameresult_tmp)
-                            logger.debug("molli result_tmp2:%s", gameresult_tmp2)
-
-                            if gameresult_tmp2 and not (
-                                self.state.game.is_game_over() and gameresult_tmp == GameResult.ABORT
+                        if self.pgn_mode():
+                            # molli: check if last move of pgn game file
+                            await self.stop_search_and_clock()
+                            log_pgn(self.state)
+                            # in Pico V4 we cannot detect end of pgn game by depth
+                            # if max_guess uci option is zero - this must be end of game
+                            if self.state.max_guess == 0 or (
+                                self.state.pgn_engine_total_halfmoves is not None
+                                and len(self.state.game.move_stack) >= self.state.pgn_engine_total_halfmoves
                             ):
-                                if gameresult_tmp == GameResult.OUT_OF_TIME:
-                                    await DisplayMsg.show(Message.LOST_ON_TIME())
-                                    await asyncio.sleep(2)
-                                    await DisplayMsg.show(
-                                        Message.GAME_ENDS(
-                                            tc_init=self.state.time_control.get_parameters(),
-                                            result=gameresult_tmp2,
-                                            play_mode=self.state.play_mode,
-                                            game=game_msg,
-                                            mode=self.state.interaction_mode,
-                                        )
-                                    )
-                                else:
-                                    await DisplayMsg.show(
-                                        Message.GAME_ENDS(
-                                            tc_init=self.state.time_control.get_parameters(),
-                                            result=gameresult_tmp,
-                                            play_mode=self.state.play_mode,
-                                            game=game_msg,
-                                            mode=self.state.interaction_mode,
-                                        )
-                                    )
-                                    await asyncio.sleep(2)
-                                    await DisplayMsg.show(
-                                        Message.GAME_ENDS(
-                                            tc_init=self.state.time_control.get_parameters(),
-                                            result=gameresult_tmp2,
-                                            play_mode=self.state.play_mode,
-                                            game=game_msg,
-                                            mode=self.state.interaction_mode,
-                                        )
-                                    )
-                            else:
-                                if gameresult_tmp == GameResult.ABORT and gameresult_tmp2:
-                                    await DisplayMsg.show(
-                                        Message.GAME_ENDS(
-                                            tc_init=self.state.time_control.get_parameters(),
-                                            result=gameresult_tmp2,
-                                            play_mode=self.state.play_mode,
-                                            game=game_msg,
-                                            mode=self.state.interaction_mode,
-                                        )
-                                    )
-                                else:
-                                    await DisplayMsg.show(
-                                        Message.GAME_ENDS(
-                                            tc_init=self.state.time_control.get_parameters(),
-                                            result=gameresult_tmp,
-                                            play_mode=self.state.play_mode,
-                                            game=game_msg,
-                                            mode=self.state.interaction_mode,
-                                        )
-                                    )
-                        else:
-                            if self.pgn_mode():
-                                # molli: check if last move of pgn game file
-                                await self.stop_search_and_clock()
-                                log_pgn(self.state)
-                                # in Pico V4 we cannot detect end of pgn game by depth
-                                # if max_guess uci option is zero - this must be end of game
-                                if self.state.max_guess == 0 or (
-                                    self.state.pgn_engine_total_halfmoves is not None
-                                    and len(self.state.game.move_stack) >= self.state.pgn_engine_total_halfmoves
-                                ):
-                                    logger.debug("molli pgn: PGN END")
-                                    pgn_result = self.state.pgn_engine_result or "*"
-                                    await DisplayMsg.show(Message.PGN_GAME_END(result=pgn_result))
-                                elif self.state.pgn_book_test:
-                                    l_game_copy = self.state.game.copy()
-                                    l_game_copy.pop()
-                                    l_found = False
-                                    if self.bookreader:
-                                        l_found = self.state.searchmoves.check_book(self.bookreader, l_game_copy)
+                                logger.debug("molli pgn: PGN END")
+                                pgn_result = self.state.pgn_engine_result or "*"
+                                await DisplayMsg.show(Message.PGN_GAME_END(result=pgn_result))
+                            elif self.state.pgn_book_test:
+                                l_game_copy = self.state.game.copy()
+                                l_game_copy.pop()
+                                l_found = False
+                                if self.bookreader:
+                                    l_found = self.state.searchmoves.check_book(self.bookreader, l_game_copy)
 
-                                    if not l_found:
-                                        await DisplayMsg.show(Message.PGN_GAME_END(result="*"))
-                                    else:
-                                        logger.debug("molli pgn: Wrong Move! Try Again!")
-                                        # increase pgn guess counters
-                                        if self.state.max_guess_black > 0 and self.state.game.turn == chess.WHITE:
-                                            self.state.no_guess_black = self.state.no_guess_black + 1
-                                            if self.state.no_guess_black > self.state.max_guess_black:
-                                                await DisplayMsg.show(Message.MOVE_WRONG())
-                                            else:
-                                                await DisplayMsg.show(Message.MOVE_RETRY())
-                                        elif self.state.max_guess_white > 0 and self.state.game.turn == chess.BLACK:
-                                            self.state.no_guess_white = self.state.no_guess_white + 1
-                                            if self.state.no_guess_white > self.state.max_guess_white:
-                                                await DisplayMsg.show(Message.MOVE_WRONG())
-                                            else:
-                                                await DisplayMsg.show(Message.MOVE_RETRY())
-                                        else:
-                                            # user move wrong in pgn display mode only
-                                            await DisplayMsg.show(Message.MOVE_RETRY())
-                                        if self.board_type == dgt.util.EBoard.NOEBOARD:
-                                            await Observable.fire(Event.TAKE_BACK(take_back="PGN_TAKEBACK"))
-                                        else:
-                                            self.state.takeback_active = True
-                                            self.state.automatic_takeback = True
-                                            await self.set_wait_state(
-                                                Message.TAKE_BACK(game=self.state.game.copy()),
-                                            )  # automatic takeback mode
+                                if not l_found:
+                                    await DisplayMsg.show(Message.PGN_GAME_END(result="*"))
                                 else:
                                     logger.debug("molli pgn: Wrong Move! Try Again!")
-
+                                    # increase pgn guess counters
                                     if self.state.max_guess_black > 0 and self.state.game.turn == chess.WHITE:
                                         self.state.no_guess_black = self.state.no_guess_black + 1
                                         if self.state.no_guess_black > self.state.max_guess_black:
@@ -7157,94 +6634,120 @@ class MainLoop:
                                     else:
                                         # user move wrong in pgn display mode only
                                         await DisplayMsg.show(Message.MOVE_RETRY())
-
                                     if self.board_type == dgt.util.EBoard.NOEBOARD:
                                         await Observable.fire(Event.TAKE_BACK(take_back="PGN_TAKEBACK"))
                                     else:
                                         self.state.takeback_active = True
                                         self.state.automatic_takeback = True
                                         await self.set_wait_state(
-                                            Message.TAKE_BACK(game=self.state.game.copy())
+                                            Message.TAKE_BACK(game=self.state.game.copy()),
                                         )  # automatic takeback mode
                             else:
-                                #  issue #14 0000 bestmove - not pgn replay - reload engine
-                                result_str = self.state.pending_engine_result
-                                self.state.pending_engine_result = None  # discard cached fallback once consumed
-                                if not result_str:
-                                    # Same logic as above: ping every engine after an illegal move
-                                    # so we can distinguish a resignation from a crashed process.
-                                    vb = self.state.get_variant_board()
-                                    result_str = await self.engine.handle_bestmove_0000(
-                                        self.state.game.copy(), variant_board=vb.copy() if vb else None
-                                    )
-                                result = game_result_from_header(result_str)  # "*" maps to ABORT
-                                if result != GameResult.ABORT:
-                                    await DisplayMsg.show(
-                                        Message.GAME_ENDS(
-                                            tc_init=self.state.time_control.get_parameters(),
-                                            result=result,
-                                            play_mode=self.state.play_mode,
-                                            game=self.state.game.copy(),
-                                            mode=self.state.interaction_mode,
-                                        )
-                                    )
+                                logger.debug("molli pgn: Wrong Move! Try Again!")
+
+                                if self.state.max_guess_black > 0 and self.state.game.turn == chess.WHITE:
+                                    self.state.no_guess_black = self.state.no_guess_black + 1
+                                    if self.state.no_guess_black > self.state.max_guess_black:
+                                        await DisplayMsg.show(Message.MOVE_WRONG())
+                                    else:
+                                        await DisplayMsg.show(Message.MOVE_RETRY())
+                                elif self.state.max_guess_white > 0 and self.state.game.turn == chess.BLACK:
+                                    self.state.no_guess_white = self.state.no_guess_white + 1
+                                    if self.state.no_guess_white > self.state.max_guess_white:
+                                        await DisplayMsg.show(Message.MOVE_WRONG())
+                                    else:
+                                        await DisplayMsg.show(Message.MOVE_RETRY())
                                 else:
-                                    logger.error("engine crashed - game has not ended")
-                                    await DisplayMsg.show(Message.ENGINE_FAIL())
-                                    await asyncio.sleep(0.5)
-                                    # mimic the automatic-takeback logic used for mame blunders (see ~2360)
-                                    # so the user can try a different move or pick another engine
-                                    if self.board_type == dgt.util.EBoard.NOEBOARD:
-                                        await Observable.fire(Event.TAKE_BACK(take_back="ENGINE_FAIL"))
-                                    else:
-                                        self.state.takeback_active = True
-                                        self.state.automatic_takeback = True
-                                        await self.set_wait_state(Message.TAKE_BACK(game=self.state.game.copy()))
-                                    self.state.mame_recovery_rebase_pending = False
-                                    loaded_ok = await self.engine.reopen_engine()
-                                    if loaded_ok:
-                                        capabilities = self.engine.get_mame_capabilities()
-                                        if self.engine.is_mame_engine() and (
-                                            capabilities.position or capabilities.edit
-                                        ):
-                                            recovery_board = self.state.engine_board_copy()
-                                            self.state.mame_recovery_rebase_pending = (
-                                                mame_requires_fresh_fen_root(
-                                                    True,
-                                                    capabilities.position,
-                                                    capabilities.edit,
-                                                )
-                                                and bool(recovery_board.move_stack)
+                                    # user move wrong in pgn display mode only
+                                    await DisplayMsg.show(Message.MOVE_RETRY())
+
+                                if self.board_type == dgt.util.EBoard.NOEBOARD:
+                                    await Observable.fire(Event.TAKE_BACK(take_back="PGN_TAKEBACK"))
+                                else:
+                                    self.state.takeback_active = True
+                                    self.state.automatic_takeback = True
+                                    await self.set_wait_state(
+                                        Message.TAKE_BACK(game=self.state.game.copy())
+                                    )  # automatic takeback mode
+                        else:
+                            #  issue #14 0000 bestmove - not pgn replay - reload engine
+                            result_str = self.state.pending_engine_result
+                            self.state.pending_engine_result = None  # discard cached fallback once consumed
+                            if not result_str:
+                                # Same logic as above: ping every engine after an illegal move
+                                # so we can distinguish a resignation from a crashed process.
+                                vb = self.state.get_variant_board()
+                                result_str = await self.engine.handle_bestmove_0000(
+                                    self.state.game.copy(), variant_board=vb.copy() if vb else None
+                                )
+                            result = game_result_from_header(result_str)  # "*" maps to ABORT
+                            if result != GameResult.ABORT:
+                                await DisplayMsg.show(
+                                    Message.GAME_ENDS(
+                                        tc_init=self.state.time_control.get_parameters(),
+                                        result=result,
+                                        play_mode=self.state.play_mode,
+                                        game=self.state.game.copy(),
+                                        mode=self.state.interaction_mode,
+                                    )
+                                )
+                            else:
+                                logger.error("engine crashed - game has not ended")
+                                await DisplayMsg.show(Message.ENGINE_FAIL())
+                                await asyncio.sleep(0.5)
+                                # mimic the automatic-takeback logic used for mame blunders (see ~2360)
+                                # so the user can try a different move or pick another engine
+                                if self.board_type == dgt.util.EBoard.NOEBOARD:
+                                    await Observable.fire(Event.TAKE_BACK(take_back="ENGINE_FAIL"))
+                                else:
+                                    self.state.takeback_active = True
+                                    self.state.automatic_takeback = True
+                                    await self.set_wait_state(Message.TAKE_BACK(game=self.state.game.copy()))
+                                self.state.mame_recovery_rebase_pending = False
+                                loaded_ok = await self.engine.reopen_engine()
+                                if loaded_ok:
+                                    capabilities = self.engine.get_mame_capabilities()
+                                    if self.engine.is_mame_engine() and (
+                                        capabilities.position or capabilities.edit
+                                    ):
+                                        recovery_board = self.state.engine_board_copy()
+                                        self.state.mame_recovery_rebase_pending = (
+                                            mame_requires_fresh_fen_root(
+                                                True,
+                                                capabilities.position,
+                                                capabilities.edit,
                                             )
-                                            if self.state.mame_recovery_rebase_pending:
-                                                recovery_board = recovery_board.copy(stack=False)
-                                                logger.info(
-                                                    "MAME recovery: synchronizing reopened engine from current FEN"
-                                                )
-                                            else:
-                                                logger.info(
-                                                    "MAME recovery: synchronizing reopened engine with move history"
-                                                )
-                                            await self.engine.newgame(
-                                                recovery_board,
-                                                send_ucinewgame=True,
-                                                send_position_to_mame=True,
-                                            )
-                                        level_index = self.state.dgtmenu.get_engine_level_index()
-                                        await DisplayMsg.show(
-                                            Message.ENGINE_STARTUP(
-                                                installed_engines=EngineProvider.installed_engines,
-                                                file=self.state.engine_file,
-                                                level_index=level_index,
-                                                has_960=self.engine.has_chess960(),
-                                                has_ponder=self.engine.has_ponder(),
-                                            )
+                                            and bool(recovery_board.move_stack)
                                         )
-                                        await asyncio.sleep(0.5)
-                                        await DisplayMsg.show(Message.ENGINE_SETUP())
-                                    else:
-                                        logger.error("engine re-load failed")
-                                        await DisplayMsg.show(Message.ENGINE_FAIL())
+                                        if self.state.mame_recovery_rebase_pending:
+                                            recovery_board = recovery_board.copy(stack=False)
+                                            logger.info(
+                                                "MAME recovery: synchronizing reopened engine from current FEN"
+                                            )
+                                        else:
+                                            logger.info(
+                                                "MAME recovery: synchronizing reopened engine with move history"
+                                            )
+                                        await self.engine.newgame(
+                                            recovery_board,
+                                            send_ucinewgame=True,
+                                            send_position_to_mame=True,
+                                        )
+                                    level_index = self.state.dgtmenu.get_engine_level_index()
+                                    await DisplayMsg.show(
+                                        Message.ENGINE_STARTUP(
+                                            installed_engines=EngineProvider.installed_engines,
+                                            file=self.state.engine_file,
+                                            level_index=level_index,
+                                            has_960=self.engine.has_chess960(),
+                                            has_ponder=self.engine.has_ponder(),
+                                        )
+                                    )
+                                    await asyncio.sleep(0.5)
+                                    await DisplayMsg.show(Message.ENGINE_SETUP())
+                                else:
+                                    logger.error("engine re-load failed")
+                                    await DisplayMsg.show(Message.ENGINE_FAIL())
                         await asyncio.sleep(0.5)
                     elif self.state.newgame_happened:
                         # A new game was started while the engine was thinking.
@@ -7294,7 +6797,7 @@ class MainLoop:
                             await DisplayMsg.show(Message.BOOK_MOVE())
                         self.state.searchmoves.exclude(event.move)
 
-                        if self.online_mode() or self.emulation_mode():
+                        if self.emulation_mode():
                             self.state.start_time_cmove_done = time.time()  # time should alraedy run for the player
                         await DisplayMsg.show(Message.EXIT_MENU())
                         await DisplayMsg.show(
@@ -7361,8 +6864,8 @@ class MainLoop:
                             self.state.done_computer_fen = None
                             self.state.done_move = chess.Move.null()
 
-                            if self.online_mode() or self.emulation_mode():
-                                # for online or emulation engine the user time alraedy runs with move announcement
+                            if self.emulation_mode():
+                                # for emulation engine the user time alraedy runs with move announcement
                                 # => subtract time between announcement and execution
                                 end_time_cmove_done = time.time()
                                 cmove_time = math.floor(end_time_cmove_done - self.state.start_time_cmove_done)
@@ -7377,9 +6880,6 @@ class MainLoop:
                                 await self.update_elo(game_end.result)
                                 self.state.legal_fens = []
                                 self.state.legal_fens_after_cmove = []
-                                if self.online_mode():
-                                    await self.stop_search_and_clock()
-                                    self.state.stop_fen_timer()
                                 await self.stop_search_and_clock()
                                 if not self.pgn_mode():
                                     await self._show_game_end(game_end, game_generation)
@@ -7411,11 +6911,7 @@ class MainLoop:
                                     await DisplayMsg.show(opening_message)
                                     await asyncio.sleep(0.7)
 
-                                if not self.online_mode() or self.state.game.fullmove_number > 1:
-                                    await self.state.start_clock()
-                                else:
-                                    await DisplayMsg.show(Message.EXIT_MENU())  # show clock
-                                    end_time_cmove_done = 0
+                                await self.state.start_clock()
 
                                 self.state.legal_fens = compute_legal_fens(self.state.game, self.state.get_variant_board())
                                 self.start_brain_hint_timer()
@@ -7926,7 +7422,7 @@ class MainLoop:
                 event.take_back == "PGN_TAKEBACK"
                 or not should_block_takeback(
                     take_back_locked=self.state.take_back_locked,
-                    online_mode=self.online_mode(),
+                    external_mode=self.state.interaction_mode == Mode.EXTERNAL,
                     emulation_mode=self.emulation_mode(),
                     automatic_takeback=self.state.automatic_takeback,
                     ponder_mode=self.state.interaction_mode == Mode.PONDER,
@@ -7966,7 +7462,7 @@ class MainLoop:
 
             self.state.time_control = TimeControl(**tc_init)
 
-            if not self.pgn_mode() and not self.online_mode():
+            if not self.pgn_mode():
                 if tc_init["moves_to_go"] > 0:
                     if self.state.time_control.mode == TimeMode.BLITZ:
                         write_picochess_ini(
@@ -8055,8 +7551,8 @@ class MainLoop:
             # Local timeout is a soft warning: Picochess historically allows
             # casual play to continue after the clock flag falls. Later clock
             # periods can also expire, but only the first needs an announcement.
-            # Use the mode flag: this timer event can race with engine replacement.
-            if should_report_local_timeout(ModeInfo.get_online_mode(), self.state.local_timeout_reported):
+            # External sessions own their own clocks and results.
+            if should_report_local_timeout(False, self.state.local_timeout_reported):
                 await self.state.stop_clock()
                 self.state.local_timeout_reported = True
                 await DisplayMsg.show(Message.LOST_ON_TIME())
