@@ -75,9 +75,12 @@ existing [relay](../relay/README.md) demonstrates move forwarding through the
 web API. Online play also needs session ownership, move confirmation and
 recovery on a standalone DGT Pi.
 
-`Mode.EXTERNAL` coexists with `Mode.REMOTE`. Evaluate migration of Remote
-and removal of the old online engine paths once the new mode covers their use
-cases. Preserve existing modes during the MVP.
+`Mode.EXTERNAL` coexists with `Mode.REMOTE`. Remote and the ordinary UCI
+engine modes are unchanged. The older `Online`-prefixed pseudo-engines and
+`online_game.txt` protocol have been retired; remove those engine entries
+before upgrading and configure the corresponding External connectors instead.
+The old `online-decrement` option is accepted but ignored for existing INI
+files: provider clocks are authoritative. Existing game PGNs are preserved.
 
 ## Selecting an opponent
 
