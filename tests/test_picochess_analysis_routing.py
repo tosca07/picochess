@@ -90,12 +90,6 @@ class TestRepeatedLocalTimeoutHandling(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.show = AsyncMock()
         start_patch(self, mainloop.DisplayMsg, "show", self.show)
-        start_patch(
-            self,
-            mainloop.ModeInfo,
-            "get_online_mode",
-            Mock(return_value=False),
-        )
         self.controller = object.__new__(mainloop.MainLoop)
         self.controller.state = SimpleNamespace(
             position_checkpoint_restore_pending=False,
@@ -970,17 +964,17 @@ class TestPicochessAnalysisRouting(unittest.TestCase):
     def test_ponder_always_allows_takeback(self):
         for guard in (
             {"take_back_locked": True},
-            {"online_mode": True},
+            {"external_mode": True},
             {"emulation_mode": True},
             {
                 "take_back_locked": True,
-                "online_mode": True,
+                "external_mode": True,
                 "emulation_mode": True,
             },
         ):
             args = {
                 "take_back_locked": False,
-                "online_mode": False,
+                "external_mode": False,
                 "emulation_mode": False,
                 "automatic_takeback": False,
                 "ponder_mode": True,
@@ -1438,7 +1432,6 @@ class TestThinkEngineIdleContract(unittest.IsolatedAsyncioTestCase):
         self.controller._prepare_engine_for_search = AsyncMock(return_value=True)
         self.controller._publish_engine_search_failure = AsyncMock()
         self.controller._cache_engine_abort_result = AsyncMock()
-        self.controller.online_mode = Mock(return_value=False)
         self.controller.emulation_mode = Mock(return_value=False)
         self.controller.pgn_mode = Mock(return_value=False)
         self.controller.bookreader = None
@@ -1518,22 +1511,29 @@ class TestThinkEngineIdleContract(unittest.IsolatedAsyncioTestCase):
         self.controller._cache_engine_abort_result.assert_not_awaited()
         self.fire.assert_not_awaited()
 
-    async def test_illegal_bestmove_in_pgn_and_online_mode_keeps_general_handling(self):
-        for mode in ("pgn_mode", "online_mode"):
-            with self.subTest(mode=mode):
-                self.fire.reset_mock()
-                self.controller._publish_engine_search_failure.reset_mock()
-                self.controller.pgn_mode.return_value = mode == "pgn_mode"
-                self.controller.online_mode.return_value = mode == "online_mode"
-                self.finish_with(chess.engine.EngineError("illegal uci: 'd7f3'"))
+    async def test_online_named_uci_engine_is_an_ordinary_engine(self):
+        self.assertFalse(hasattr(mainloop.MainLoop, "online_mode"))
+        self.controller.engine.get_name.return_value = "Online Example UCI"
+        self.finish_with(chess.engine.EngineError("illegal uci: 'd7f3'"))
+        await self.controller.think(None)
+        self.controller._publish_engine_search_failure.assert_awaited_once_with(
+            self.controller.state.game.fen(), 1
+        )
+        self.fire.assert_not_awaited()
 
-                await self.controller.think(None)
+    async def test_illegal_bestmove_in_pgn_mode_keeps_general_handling(self):
+        self.fire.reset_mock()
+        self.controller._publish_engine_search_failure.reset_mock()
+        self.controller.pgn_mode.return_value = True
+        self.finish_with(chess.engine.EngineError("illegal uci: 'd7f3'"))
 
-                self.controller._publish_engine_search_failure.assert_not_awaited()
-                self.fire.assert_awaited_once()
-                event = self.fire.await_args.args[0]
-                self.assertEqual(EventApi.BEST_MOVE, repr(event))
-                self.assertIsNone(event.move)
+        await self.controller.think(None)
+
+        self.controller._publish_engine_search_failure.assert_not_awaited()
+        self.fire.assert_awaited_once()
+        event = self.fire.await_args.args[0]
+        self.assertEqual(EventApi.BEST_MOVE, repr(event))
+        self.assertIsNone(event.move)
 
     async def test_illegal_bestmove_after_takeback_is_ignored(self):
         self.controller.state.ignore_next_engine_move = True
@@ -2181,7 +2181,6 @@ class TestBestMoveModeTransitionRace(unittest.IsolatedAsyncioTestCase):
         self.controller.board_type = mainloop.dgt.util.EBoard.DGT
         self.controller.engine_match_remote_move_pending = False
         self.controller.engine_match_local_move_wait_started = None
-        self.controller.online_mode = Mock(return_value=False)
         self.controller.emulation_mode = Mock(return_value=False)
         self.controller.pgn_mode = Mock(return_value=False)
         self.controller.picotutor_mode = Mock(return_value=True)
@@ -2501,7 +2500,6 @@ class TestEarlyUserMoveInvalidation(unittest.IsolatedAsyncioTestCase):
         previous.pop()
         self.controller.board_type = mainloop.dgt.util.EBoard.NOEBOARD
         self.controller.artwork_shown = Mock(return_value=False)
-        self.controller.online_mode = Mock(return_value=False)
         self.controller.emulation_mode = Mock(return_value=False)
         self.controller.state = SimpleNamespace(
             user_move_revision=7,
@@ -2695,74 +2693,8 @@ class TestOnlineTimeControl(unittest.IsolatedAsyncioTestCase):
         self.state.dgttranslate = SimpleNamespace(text=Mock(return_value="ok"))
         self.state.time_control = Mock()
 
-    async def test_online_time_control_replaces_old_clock_and_publishes_it(self):
-        old_time_control = self.state.time_control
 
-        await self.state.set_online_tctrl("5", "3")
 
-        self.state.stop_clock.assert_awaited_once_with()
-        old_time_control.stop_internal.assert_called_once_with(log=False)
-        parameters = self.state.time_control.get_parameters()
-        self.assertEqual(mainloop.TimeMode.FISCHER, parameters["mode"])
-        self.assertEqual(5, parameters["blitz"])
-        self.assertEqual(3, parameters["fischer"])
-        self.assertEqual(
-            {chess.WHITE: 303, chess.BLACK: 303},
-            parameters["internal_time"],
-        )
-        self.show.assert_awaited_once()
-        self.state.stop_fen_timer.assert_called_once_with()
-
-    async def test_switch_online_resets_start_time_of_the_new_time_control(self):
-        old_time_control = self.state.time_control
-        new_time_control = Mock()
-
-        async def set_online_tctrl(game_time, fischer_inc):
-            await asyncio.sleep(0)
-            self.state.time_control = new_time_control
-
-        self.state.set_online_tctrl = set_online_tctrl
-        self.state.game = chess.Board()
-        controller = object.__new__(mainloop.MainLoop)
-        controller.state = self.state
-        controller.online_mode = Mock(return_value=True)
-        controller.pgn_mode = Mock(return_value=False)
-        start_patch(
-            self, mainloop, "read_online_user_info",
-            Mock(return_value=("ok", "w", "me", "them", 5, 3)),
-        )
-        start_patch(self, mainloop, "ModeInfo", Mock(spec=mainloop.ModeInfo))
-
-        await controller.switch_online()
-
-        new_time_control.reset_start_time.assert_called_once_with()
-        old_time_control.reset_start_time.assert_not_called()
-
-    async def test_switch_online_publishes_online_user_names(self):
-        controller = object.__new__(mainloop.MainLoop)
-        controller.online_mode = Mock(return_value=True)
-        controller.state = SimpleNamespace(
-            set_online_tctrl=AsyncMock(),
-            time_control=Mock(),
-            game=chess.Board(),
-            play_mode=mainloop.PlayMode.USER_WHITE,
-            engine_file="",
-        )
-        user_info = ("ok", "w", "me", "them", 5, 3)
-        mode_info = mainloop.ModeInfo
-        saved = {
-            name: getattr(mode_info, name)
-            for name in ("online_mode", "online_own_user", "online_opponent", "pgn_mode", "emulation_mode")
-        }
-
-        with patch.multiple(mode_info, **saved), patch.object(
-            mainloop, "read_online_user_info", return_value=user_info
-        ):
-            await controller.switch_online()
-            own_user, opponent = mode_info.get_online_own_user(), mode_info.get_online_opponent()
-
-        self.assertEqual("me", own_user)
-        self.assertEqual("them", opponent)
 
     def test_mainloop_has_no_self_self_attribute_access(self):
         source = ast.parse(Path(mainloop.__file__).read_text(encoding="utf-8"))
@@ -2892,7 +2824,6 @@ class TestColdStartAllowsEngineAnalysis(unittest.IsolatedAsyncioTestCase):
         controller._init_variant_from_engine = Mock()
         controller.emulation_mode = Mock(return_value=False)
         controller.pgn_mode = Mock(return_value=False)
-        controller.online_mode = Mock(return_value=False)
         controller.all_books = []
         controller.book_index = 0
         controller.show_loaded_mame_capabilities = AsyncMock()

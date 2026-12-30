@@ -14,7 +14,6 @@ class TestBoardDisconnectClock(unittest.IsolatedAsyncioTestCase):
         self.controller = object.__new__(mainloop.MainLoop)
         self.controller._board_clock_transition_lock = asyncio.Lock()
         self.controller.board_type = EBoard.DGT
-        self.controller.online_mode = Mock(return_value=False)
         self.running = True
         self.controller.state = SimpleNamespace(
             interaction_mode=Mode.NORMAL,
@@ -59,8 +58,8 @@ class TestBoardDisconnectClock(unittest.IsolatedAsyncioTestCase):
         await self.controller._board_connection_lost()
         self.controller.state.stop_clock.assert_not_awaited()
 
-    async def test_does_not_pause_online_game(self):
-        self.controller.online_mode.return_value = True
+    async def test_does_not_pause_external_game(self):
+        self.controller.state.interaction_mode = Mode.EXTERNAL
         await self.controller._board_connection_lost()
         self.controller.state.stop_clock.assert_not_awaited()
 
